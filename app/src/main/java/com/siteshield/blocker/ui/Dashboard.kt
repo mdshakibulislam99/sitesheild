@@ -136,12 +136,16 @@ internal fun ShieldDashboardTab(
                         }
                         HorizontalDivider(color = colors.surfaceVariant)
                         DashboardRow(Icons.Outlined.Lock, "Hard Mode",
-                            if (deviceAdminActive) "Uninstall protection on" else "Uninstall protection off",
+                            when {
+                                locked && !deviceAdminActive -> "Active · Protection disabled"
+                                locked -> "Active · Uninstall protected"
+                                else -> "Off"
+                            },
                             if (locked && !deviceAdminActive) onRestoreProtection else onOpenForceMode) {
                             Text(when {
                                 locked && !deviceAdminActive -> "Restore"
                                 locked -> effectiveLockRemainingText.value
-                                else -> "Review"
+                                else -> "Turn on"
                             }, color = if (locked) colors.error else colors.primary, fontWeight = FontWeight.SemiBold)
                             Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = colors.primary)
                         }

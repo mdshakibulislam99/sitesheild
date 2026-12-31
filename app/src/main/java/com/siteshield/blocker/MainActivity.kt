@@ -262,6 +262,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         ShieldDeviceAdminReceiver.syncAutoReleaseIfUnlocked(this)
+        ShieldDeviceAdminReceiver.releaseAdminIfPeriodEnded(this)
         refreshSystemStates()
         if (usageAccessActive.value) {
             launchUsageGuardService(start = true)

@@ -2748,72 +2748,66 @@ private fun SettingsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Icon(
-                                        LucideIcons.Lock,
-                                        contentDescription = null,
-                                        tint = if (anyUninstallLockActive) colors.error else colors.primary,
-                                        modifier = Modifier.size(18.dp)
+                        if (anyUninstallLockActive) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Icon(
+                                            LucideIcons.Lock,
+                                            contentDescription = null,
+                                            tint = colors.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            if (forceModeActive) "Hard Mode active" else "Hard Block active",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp,
+                                            color = colors.onSurface
+                                        )
+                                    }
+                                    Text(
+                                        text = effectiveLockRemainingText.value,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.error
                                     )
-                                    Text("Uninstall protection", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.onSurface)
                                 }
                                 Text(
-                                    text = if (deviceAdminActive) "On" else "Off",
-                                    fontFamily = FontFamily.Monospace,
+                                    text = if (deviceAdminActive) {
+                                        "Uninstall protection is automatically active until the timer ends."
+                                    } else {
+                                        "Your lock timer is running without uninstall protection."
+                                    },
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (anyUninstallLockActive) colors.error else colors.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    deviceAdminActive -> "Deactivate Device admin in Android Settings before uninstalling. SiteShield requests release after the last timer ends."
-                                    anyUninstallLockActive -> "Your timer is running without uninstall protection."
-                                    else -> "Hard Block and Force Mode ask for Device admin before the timer starts."
-                                },
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = colors.onSurfaceVariant
-                            )
-                            if (anyUninstallLockActive) {
-                                Text(
-                                    "Time remaining · ${effectiveLockRemainingText.value}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.error
+                                    lineHeight = 17.sp,
+                                    color = colors.onSurfaceVariant
                                 )
                                 if (!deviceAdminActive) {
-                                    TextButton(onClick = onRequestDeviceAdmin, contentPadding = PaddingValues(0.dp)) {
-                                        Text("Restore uninstall protection")
+                                    OutlinedButton(
+                                        onClick = onRequestDeviceAdmin,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Restore uninstall protection", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else if (forceModeActive) {
+                                    OutlinedButton(
+                                        onClick = onOpenForceMode,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Extend Hard Mode timer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onOpenForceMode,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    if (forceModeActive) "Extend Force Mode timer" else "Configure Force Mode",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            if (!anyUninstallLockActive && deviceAdminActive) {
-                                TextButton(onClick = onReleaseDeviceAdmin, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Release Device Admin (Allow Uninstall)", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                                }
-                            }
-                        }
 
-                        HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                            HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
 
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Row(
@@ -3382,10 +3376,6 @@ private fun PermissionGroup(
                 TextButton(onClick = onGuide) { Text("Help with restricted settings") }
             } else {
                 PermissionRow("Unrestricted battery", "Helps keep the blocker running in the background.", battery, onBattery)
-                HorizontalDivider(color = Slate100)
-                Text(if (admin) "Uninstall protection is on. You can revoke Device admin in Android Settings."
-                    else "For uninstall protection, start a Hard Block or Force Mode and approve Android’s Device admin prompt.",
-                    fontSize = 14.sp, lineHeight = 20.sp, color = Slate600, modifier = Modifier.padding(vertical = 14.dp))
             }
         }
     }
