@@ -1,0 +1,4 @@
+-keep class com.siteshield.blocker.data.** { *; }
+-keep class com.siteshield.blocker.usage.** { *; }
+-keep class com.siteshield.blocker.accessibility.** { *; }
+-keep class com.siteshield.blocker.admin.** { *; }
