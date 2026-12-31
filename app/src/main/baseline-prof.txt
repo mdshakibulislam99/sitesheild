@@ -1,0 +1,10 @@
+Lcom/siteshield/blocker/MainActivity;
+HSPLcom/siteshield/blocker/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/siteshield/blocker/MainActivity;->onResume()V
+Lcom/siteshield/blocker/ui/MainViewModel;
+HSPLcom/siteshield/blocker/ui/MainViewModel;-><init>(Landroid/app/Application;)V
+Lcom/siteshield/blocker/ui/SiteShieldAppKt;
+Lcom/siteshield/blocker/ui/DashboardKt;
+Lcom/siteshield/blocker/ui/BlockedOverlayActivity;
+HPLcom/siteshield/blocker/ui/BlockedOverlayActivity;->onCreate(Landroid/os/Bundle;)V
+HPLcom/siteshield/blocker/accessibility/BrowserAccessibilityService;->onAccessibilityEvent(Landroid/view/accessibility/AccessibilityEvent;)V

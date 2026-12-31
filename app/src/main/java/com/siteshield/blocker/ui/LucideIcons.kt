@@ -285,6 +285,58 @@ internal object LucideIcons {
             close()
         }
     }
+
+    val Bell: ImageVector by lazy {
+        lucideIcon("LucideBell") {
+            moveTo(6f, 8f)
+            arcTo(6f, 6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 18f, 8f)
+            curveTo(18f, 15f, 21f, 17f, 21f, 17f)
+            horizontalLineTo(3f)
+            reflectiveCurveToRelative(3f, -2f, 3f, -9f)
+            moveTo(10.3f, 21f)
+            arcTo(1.94f, 1.94f, 0f, isMoreThanHalf = false, isPositiveArc = false, 13.7f, 21f)
+        }
+    }
+
+    val Battery: ImageVector by lazy {
+        lucideIcon("LucideBattery") {
+            roundedRect(2f, 7f, 16f, 10f, 2f)
+            moveTo(22f, 11f); verticalLineTo(13f)
+        }
+    }
+
+    val Layers: ImageVector by lazy {
+        lucideIcon("LucideLayers") {
+            moveTo(12.83f, 2.18f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 11.17f, 2.18f)
+            lineTo(2.6f, 6.08f)
+            arcTo(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = false, 2.6f, 7.9f)
+            lineTo(11.17f, 11.82f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 12.83f, 11.82f)
+            lineTo(21.4f, 7.92f)
+            arcTo(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = false, 21.4f, 6.1f)
+            close()
+            moveTo(2f, 12f); lineToRelative(9.17f, 4.18f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 12.83f, 16.18f)
+            lineTo(22f, 12f)
+            moveTo(2f, 17f); lineToRelative(9.17f, 4.18f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 12.83f, 21.18f)
+            lineTo(22f, 17f)
+        }
+    }
+
+    val Check: ImageVector by lazy {
+        lucideIcon("LucideCheck") {
+            moveTo(20f, 6f); lineTo(9f, 17f); lineToRelative(-5f, -5f)
+        }
+    }
+
+    val ArrowRight: ImageVector by lazy {
+        lucideIcon("LucideArrowRight") {
+            moveTo(5f, 12f); horizontalLineTo(19f)
+            moveTo(12f, 5f); lineToRelative(7f, 7f); lineToRelative(-7f, 7f)
+        }
+    }
 }
 
 private inline fun lucideIcon(name: String, block: PathBuilder.() -> Unit): ImageVector {

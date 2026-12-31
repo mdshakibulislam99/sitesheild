@@ -5,23 +5,62 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val siteShieldReleaseStoreFile = providers.gradleProperty("siteShieldReleaseStoreFile").orNull
+val siteShieldReleasePasswordFile = providers.gradleProperty("siteShieldReleasePasswordFile").orNull
+val siteShieldReleaseKeyAlias = providers.gradleProperty("siteShieldReleaseKeyAlias").orNull
+val siteShieldReleaseSigningConfigured = listOf(
+    siteShieldReleaseStoreFile,
+    siteShieldReleasePasswordFile,
+    siteShieldReleaseKeyAlias
+).all { it != null }
+
+if (listOf(siteShieldReleaseStoreFile, siteShieldReleasePasswordFile, siteShieldReleaseKeyAlias).any { it != null } &&
+    !siteShieldReleaseSigningConfigured
+) {
+    error("Release signing requires the keystore path, password file, and key alias.")
+}
+
 android {
     namespace = "com.siteshield.blocker"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.siteshield.blocker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.9"
+        versionCode = 14
+        versionName = "1.1.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (siteShieldReleaseSigningConfigured) {
+            create("siteShieldRelease") {
+                val keystorePath = checkNotNull(siteShieldReleaseStoreFile)
+                val passwordPath = checkNotNull(siteShieldReleasePasswordFile)
+                val alias = checkNotNull(siteShieldReleaseKeyAlias)
+                val keystoreFile = file(keystorePath)
+                val passwordFile = file(passwordPath)
+                check(keystoreFile.isFile) { "Release keystore not found: $keystorePath" }
+                check(passwordFile.isFile) { "Release password file not found: $passwordPath" }
+                val password = passwordFile.readText().trim()
+                check(password.isNotEmpty()) { "Release password file is empty: $passwordPath" }
+                storeFile = keystoreFile
+                storePassword = password
+                keyAlias = alias
+                keyPassword = password
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (siteShieldReleaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("siteShieldRelease")
+            }
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -71,6 +110,9 @@ dependencies {
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+    // Room 2.6 supplies SupportSQLiteOpenHelper. Only the legacy adapter is used,
+    // not the separate SQLiteDriver API for newer Room versions.
+    implementation("net.zetetic:sqlcipher-android:4.22.0@aar")
     ksp("androidx.room:room-compiler:$roomVersion")
 
     // Coroutines

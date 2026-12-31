@@ -11,8 +11,12 @@ import com.siteshield.blocker.admin.ShieldDeviceAdminReceiver
 import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockerRepository
 import com.siteshield.blocker.data.ForceModePrefs
+import com.siteshield.blocker.ui.BlockScreenDismissal
+import com.siteshield.blocker.ui.BlockedItemKind
 import com.siteshield.blocker.ui.BlockedOverlayActivity
+import com.siteshield.blocker.ui.BlockedScreenRequest
 import com.siteshield.blocker.ui.OverlayBlockerWindow
+import com.siteshield.blocker.ui.isPermanentlyForceBlocked
 import com.siteshield.blocker.usage.UsageGuardService
 import com.siteshield.blocker.usage.VpnCoexistenceHelper
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +39,32 @@ internal val systemManagementPackages = setOf(
     )
 
 class BrowserAccessibilityService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        private var connectedService: BrowserAccessibilityService? = null
+
+        internal fun returnToPreviousScreen(): Boolean =
+            connectedService?.performReturnToPreviousScreen() == true
+
+        private val TAMPER_TERMS = listOf(
+            "deactivate", "uninstall", "device admin", "admin app", "remove active", "force stop",
+            "desactivar", "desinstalar", "administrador", "désactiver", "désinstaller",
+            "deaktivieren", "deinstallieren", "stoppen", "停用", "卸载", "解除安装"
+        )
+
+        internal fun isSiteShieldTamperText(texts: List<String>): Boolean {
+            var hasSiteShield = false
+            var hasTamperAction = false
+            for (entry in texts) {
+                val lower = entry.lowercase()
+                if (lower.contains("siteshield")) hasSiteShield = true
+                if (TAMPER_TERMS.any { lower.contains(it) }) hasTamperAction = true
+                if (hasSiteShield && hasTamperAction) return true
+            }
+            return false
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var repository: BlockerRepository
@@ -95,6 +125,7 @@ class BrowserAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        connectedService = this
         if (UsageGuardService.isRunning.value) {
             startService(Intent(this, UsageGuardService::class.java).setAction(UsageGuardService.ACTION_STOP))
         }
@@ -109,6 +140,7 @@ class BrowserAccessibilityService : AccessibilityService() {
             lastAdminSyncElapsedMs = elapsedNow
             ShieldDeviceAdminReceiver.syncAutoReleaseIfUnlocked(applicationContext)
         }
+        if (BlockedOverlayActivity.isForeground || OverlayBlockerWindow.isShowing) return
         val eventPkg = event?.packageName?.toString()
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg ?: return
@@ -121,8 +153,8 @@ class BrowserAccessibilityService : AccessibilityService() {
             activeLimitedHost = null
             activeLimitedAccumulatedMs = 0L
         }
+        if (BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
         if (pkg == packageName || !::enabledApps.isInitialized) return
-        if (BlockedOverlayActivity.isForeground || OverlayBlockerWindow.isShowing) return
 
         if (pkg in systemManagementPackages) {
             if (ForceModePrefs.isAnyLockActive(applicationContext) && root != null && isSiteShieldTamperScreen(root)) {
@@ -134,7 +166,8 @@ class BrowserAccessibilityService : AccessibilityService() {
                         host = "SiteShield Protection",
                         rule = "Force Mode",
                         isForceTamper = true,
-                        hardBlockUntilMs = 0L
+                        hardBlockUntilMs = 0L,
+                        sourcePackage = pkg
                     )
                 }
             }
@@ -155,13 +188,17 @@ class BrowserAccessibilityService : AccessibilityService() {
                 if (now - lastRedirectTimestamp < 1200L) return@launch
                 lastRedirectTimestamp = now
 
-                repository.recordAppIntercept(blockedApp)
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                scope.launch(Dispatchers.IO) { repository.recordAppIntercept(blockedApp) }
                 launchBlockScreen(
                     host = blockedApp.name,
                     rule = blockedApp.packageName,
                     isForceTamper = false,
-                    hardBlockUntilMs = blockedApp.hardBlockUntilMs
+                    hardBlockUntilMs = blockedApp.hardBlockUntilMs,
+                    isApp = true,
+                    isPermanentlyBlocked = isPermanentlyForceBlocked(
+                        blockedApp.forceLocked, blockedApp.hardBlockUntilMs, System.currentTimeMillis()
+                    ),
+                    sourcePackage = pkg
                 )
             }
             return
@@ -177,7 +214,7 @@ class BrowserAccessibilityService : AccessibilityService() {
         if (host.isBlank() || !host.contains(".")) return
 
         if (rawUrl == lastUrl && elapsed - lastCheckAt < 1_000L) return
-        if (host == pendingHost && checkJob?.isActive == true) return
+        if (rawUrl == lastUrl && host == pendingHost && checkJob?.isActive == true) return
         checkJob?.cancel()
         lastUrl = rawUrl
         pendingHost = host
@@ -194,18 +231,21 @@ class BrowserAccessibilityService : AccessibilityService() {
             if (now - lastRedirectTimestamp < 1200L) return@launch
             lastRedirectTimestamp = now
 
-            repository.recordQuery(
-                domain = host,
-                blocked = true,
-                matchedRule = matched.domain
-            )
+            scope.launch(Dispatchers.IO) {
+                repository.recordQuery(domain = host, blocked = true, matchedRule = matched.domain)
+            }
 
-            performGlobalAction(GLOBAL_ACTION_BACK)
             launchBlockScreen(
                 host = host,
                 rule = matched.domain,
                 isForceTamper = false,
-                hardBlockUntilMs = matched.hardBlockUntilMs
+                hardBlockUntilMs = matched.hardBlockUntilMs,
+                sourcePackage = pkg,
+                isPermanentlyBlocked = isPermanentlyForceBlocked(
+                    matched.forceLocked,
+                    matched.hardBlockUntilMs,
+                    System.currentTimeMillis()
+                )
             )
         }
     }
@@ -214,8 +254,18 @@ class BrowserAccessibilityService : AccessibilityService() {
         host: String,
         rule: String,
         isForceTamper: Boolean,
-        hardBlockUntilMs: Long
+        hardBlockUntilMs: Long,
+        sourcePackage: String,
+        isApp: Boolean = false,
+        isPermanentlyBlocked: Boolean = false
     ) {
+        val requestId = BlockedScreenRequest.begin()
+        val blockKind = when {
+            isForceTamper -> BlockedItemKind.FORCE_MODE.wireValue
+            isApp -> BlockedItemKind.APP.wireValue
+            rule.startsWith("keyword:") -> BlockedItemKind.KEYWORD.wireValue
+            else -> BlockedItemKind.WEBSITE.wireValue
+        }
         val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -226,6 +276,10 @@ class BrowserAccessibilityService : AccessibilityService() {
             putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, rule)
             putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, isForceTamper)
             putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, hardBlockUntilMs)
+            putExtra(BlockedOverlayActivity.EXTRA_BLOCK_KIND, blockKind)
+            putExtra(BlockedOverlayActivity.EXTRA_IS_PERMANENTLY_BLOCKED, isPermanentlyBlocked)
+            putExtra(BlockedOverlayActivity.EXTRA_SOURCE_PACKAGE, sourcePackage)
+            putExtra(BlockedOverlayActivity.EXTRA_PRESENTATION_ID, requestId)
         }
         try {
             startActivity(blockIntent)
@@ -233,17 +287,26 @@ class BrowserAccessibilityService : AccessibilityService() {
         }
         scope.launch {
             delay(250L)
-            if (!BlockedOverlayActivity.isForeground && VpnCoexistenceHelper.hasOverlayPermission(applicationContext)) {
+            if (!BlockedOverlayActivity.isForeground &&
+                VpnCoexistenceHelper.hasOverlayPermission(applicationContext) &&
+                BlockedScreenRequest.shouldShowFallback(requestId)
+            ) {
                 OverlayBlockerWindow.show(
                     context = applicationContext,
                     blockedHost = host,
-                    matchedRule = rule,
                     isForceTamper = isForceTamper,
-                    itemHardBlockUntilMs = hardBlockUntilMs
+                    itemHardBlockUntilMs = hardBlockUntilMs,
+                    blockKind = blockKind,
+                    permanentlyBlocked = isPermanentlyBlocked,
+                    sourcePackage = sourcePackage,
+                    presentationId = requestId
                 )
             }
         }
     }
+
+    private fun performReturnToPreviousScreen(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_BACK)
 
     private suspend fun trackSiteDailyLimitIfNeeded(host: String) {
         val now = SystemClock.elapsedRealtime()
@@ -282,26 +345,6 @@ class BrowserAccessibilityService : AccessibilityService() {
             }
         }
         return isSiteShieldTamperText(collected)
-    }
-
-    companion object {
-        private val TAMPER_TERMS = listOf(
-            "deactivate", "uninstall", "device admin", "admin app", "remove active", "force stop",
-            "desactivar", "desinstalar", "administrador", "désactiver", "désinstaller",
-            "deaktivieren", "deinstallieren", "stoppen", "停用", "卸载", "解除安装"
-        )
-
-        internal fun isSiteShieldTamperText(texts: List<String>): Boolean {
-            var hasSiteShield = false
-            var hasTamperAction = false
-            for (entry in texts) {
-                val lower = entry.lowercase()
-                if (lower.contains("siteshield")) hasSiteShield = true
-                if (TAMPER_TERMS.any { lower.contains(it) }) hasTamperAction = true
-                if (hasSiteShield && hasTamperAction) return true
-            }
-            return false
-        }
     }
 
     private fun isLikelyBrowserPackage(pkg: String): Boolean {
@@ -368,6 +411,7 @@ class BrowserAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        if (connectedService === this) connectedService = null
         scope.cancel()
         super.onDestroy()
     }

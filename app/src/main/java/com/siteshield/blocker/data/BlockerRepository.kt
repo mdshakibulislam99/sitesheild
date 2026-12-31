@@ -1,6 +1,7 @@
 package com.siteshield.blocker.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.siteshield.blocker.usage.UsageSample
 import com.siteshield.blocker.usage.UsageTracker
 import java.util.Calendar
@@ -11,6 +12,17 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+
+// Site writes normalize domains to lowercase. Query the existing unique index for
+// exact and parent rules, then apply the original subdomain and schedule checks.
+internal fun domainCandidates(host: String): List<String> = buildSet {
+    var suffix = host.lowercase()
+    while (suffix.isNotEmpty()) {
+        add(suffix)
+        add("www.$suffix")
+        suffix = suffix.substringAfter('.', "")
+    }
+}.toList()
 
 class BlockerRepository(private val database: AppDatabase) {
     private val dao = database.blockedSiteDao()
@@ -359,7 +371,16 @@ class BlockerRepository(private val database: AppDatabase) {
         return (sample?.minutes ?: app.usedMinutesToday) >= app.dailyLimitMinutes
     }
 
-    suspend fun recordAppIntercept(app: BlockedAppEntity) {
+    private suspend fun recordIntercept(write: suspend () -> Unit) {
+        try {
+            database.withTransaction { write() }
+        } catch (_: android.database.sqlite.SQLiteException) {
+            // A full disk must not bring down either blocking service.
+            android.util.Log.w("SiteShield", "Unable to save block history")
+        }
+    }
+
+    suspend fun recordAppIntercept(app: BlockedAppEntity) = recordIntercept {
         dao.incrementAppHitCount(app.packageName)
         dao.insertLog(
             DnsLogEntity(
@@ -379,15 +400,13 @@ class BlockerRepository(private val database: AppDatabase) {
         val host = normalizeDomain(rawLower)
         val hostNoWww = host.removePrefix("www.")
         val nowMs = System.currentTimeMillis()
-        val enabledSites = dao.getEnabledSites()
         val scheduleOnlyMode = EnginePrefs.isScheduleOnlyMode(context)
         val focusSessionActive = EnginePrefs.isFocusSessionActive(context, nowMs)
 
         val activeSchedules = if (scheduleOnlyMode && !focusSessionActive) {
             dao.getEnabledSchedules().filter { isScheduleActiveNow(it) }
         } else emptyList()
-        val hasHardBlockedSite = enabledSites.any { it.hardBlockUntilMs > nowMs }
-        if (scheduleOnlyMode && !focusSessionActive && activeSchedules.isEmpty() && !hasHardBlockedSite) {
+        if (scheduleOnlyMode && !focusSessionActive && activeSchedules.isEmpty() && !dao.hasActiveSiteLock(nowMs)) {
             return null
         }
 
@@ -396,13 +415,16 @@ class BlockerRepository(private val database: AppDatabase) {
         for (kw in enabledKeywords) {
             val needle = kw.keyword.trim().lowercase()
             if (needle.isNotBlank() && (rawLower.contains(needle) || host.contains(needle))) {
-                dao.incrementKeywordHitCount(kw.keyword)
-                return BlockedSiteEntity(domain = "keyword:${kw.keyword}", category = "Keyword")
+                return BlockedSiteEntity(
+                    domain = "keyword:${kw.keyword}",
+                    category = "Keyword",
+                    forceLocked = kw.forceLocked
+                )
             }
         }
 
         // 2. Check domain & subdomain rules with timed Hard Block & daily allowance enforcement
-        for (site in enabledSites) {
+        for (site in candidatesFor(host)) {
             val rule = site.domain.lowercase().removePrefix("www.")
             val isExact = host == rule || hostNoWww == rule
             val isSubdomain = site.includeSubdomains && host.endsWith(".$rule")
@@ -433,8 +455,14 @@ class BlockerRepository(private val database: AppDatabase) {
         return null
     }
 
+    private suspend fun candidatesFor(host: String): List<BlockedSiteEntity> {
+        // Fall back for malformed or oversized address-bar input rather than exceed SQLite limits.
+        if (host.isEmpty() || host.length > 253) return dao.getEnabledSites()
+        return dao.enabledCandidates(domainCandidates(host))
+    }
+
     suspend fun findSiteRuleForHost(hostNoWww: String): BlockedSiteEntity? {
-        return dao.getEnabledSites().firstOrNull { site ->
+        return candidatesFor(hostNoWww).firstOrNull { site ->
             val rule = site.domain.lowercase().removePrefix("www.")
             hostNoWww == rule || (site.includeSubdomains && hostNoWww.endsWith(".$rule"))
         }
@@ -446,9 +474,10 @@ class BlockerRepository(private val database: AppDatabase) {
         return site.copy(usedMinutesToday = updatedMinutes)
     }
 
-    suspend fun recordQuery(domain: String, blocked: Boolean, matchedRule: String?) {
-        if (blocked && matchedRule != null && !matchedRule.startsWith("keyword:")) {
-            dao.incrementHitCount(matchedRule)
+    suspend fun recordQuery(domain: String, blocked: Boolean, matchedRule: String?) = recordIntercept {
+        if (blocked && matchedRule != null) {
+            if (matchedRule.startsWith("keyword:")) dao.incrementKeywordHitCount(matchedRule.removePrefix("keyword:"))
+            else dao.incrementHitCount(matchedRule)
         }
         dao.insertLog(
             DnsLogEntity(

@@ -23,3 +23,33 @@ internal fun clockUntil(deadlineMs: Long): State<Long> {
         }
     }
 }
+
+/** Local wall time for both scenic cards. Stop while hidden and refresh on resume. */
+@Composable
+internal fun localMinute(): State<java.time.LocalDateTime> {
+    val owner = LocalLifecycleOwner.current
+    return produceState(java.time.LocalDateTime.now(), owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = java.time.LocalDateTime.now()
+                delay(60_000L - System.currentTimeMillis() % 60_000L)
+            }
+        }
+    }
+}
+
+/** Lists only change membership at expiry. Visible timer labels have their own clocks. */
+@Composable
+internal fun expiryClock(locks: List<ActiveLock>): State<Long> {
+    val owner = LocalLifecycleOwner.current
+    return produceState(System.currentTimeMillis(), owner, locks) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                value = now
+                val next = locks.firstOrNull { it.untilMs > now } ?: break
+                delay(next.untilMs - now)
+            }
+        }
+    }
+}

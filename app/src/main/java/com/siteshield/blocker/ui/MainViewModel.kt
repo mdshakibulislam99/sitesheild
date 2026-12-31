@@ -24,11 +24,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = BlockerRepository(AppDatabase.getInstance(application))
+    private val repository by lazy { BlockerRepository(AppDatabase.getInstance(application)) }
 
     val usageGuardRunning: StateFlow<Boolean> = UsageGuardService.isRunning
 
@@ -77,37 +79,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _engineConfig.value = EnginePrefs.endFocusSession(getApplication())
     }
 
-    val sites: StateFlow<List<BlockedSiteEntity>> = repository.blockedSites.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
+    // Keep Room initialization off the launch path, including first-run onboarding.
+    private fun <T> rows(source: BlockerRepository.() -> Flow<List<T>>) = flow {
+        emitAll(repository.source())
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val apps: StateFlow<List<BlockedAppEntity>> = repository.blockedApps.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
+    val sites by lazy { rows { blockedSites } }
+    val apps by lazy { rows { blockedApps } }
+    val keywords by lazy { rows { blockedKeywords } }
+    val schedules by lazy { rows { this.schedules } }
+    val logs by lazy { rows { recentLogs } }
 
-    val keywords: StateFlow<List<BlockedKeywordEntity>> = repository.blockedKeywords.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
-
-    val schedules: StateFlow<List<ScheduleRuleEntity>> = repository.schedules.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
-
-    val logs: StateFlow<List<DnsLogEntity>> = repository.recentLogs.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
-
-    fun blockedSince(since: Long) = repository.blockedSince(since)
+    fun blockedSince(since: Long) = flow { emitAll(repository.blockedSince(since)) }.flowOn(Dispatchers.IO)
 
     fun refreshStreak() {
         _streak.value = StreakPrefs.getSnapshot(getApplication())

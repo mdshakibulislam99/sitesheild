@@ -24,8 +24,12 @@ import com.siteshield.blocker.admin.ShieldDeviceAdminReceiver
 import com.siteshield.blocker.data.AppDatabase
 import com.siteshield.blocker.data.BlockerRepository
 import com.siteshield.blocker.data.ForceModePrefs
+import com.siteshield.blocker.ui.BlockScreenDismissal
+import com.siteshield.blocker.ui.BlockedItemKind
 import com.siteshield.blocker.ui.BlockedOverlayActivity
+import com.siteshield.blocker.ui.BlockedScreenRequest
 import com.siteshield.blocker.ui.OverlayBlockerWindow
+import com.siteshield.blocker.ui.isPermanentlyForceBlocked
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -145,6 +149,15 @@ class UsageGuardService : Service() {
                         }
                         continue
                     }
+                    if (enabledApps.value.isEmpty()) {
+                        // Wake immediately for a new rule, and still release expired admin locks.
+                        val remaining = ForceModePrefs.getEffectiveLockRemainingMillis(applicationContext)
+                        val waitMs = if (remaining > 0L) minOf(remaining, 30_000L) else 30_000L
+                        withTimeoutOrNull(waitMs) { enabledApps.first { it.isNotEmpty() } }
+                        visit = ForegroundVisit()
+                        lastQueryEnd = System.currentTimeMillis() - 2 * 60 * 60_000L
+                        continue
+                    }
                     val now = System.currentTimeMillis()
                     if (now < lastQueryEnd) {
                         visit = ForegroundVisit()
@@ -162,6 +175,10 @@ class UsageGuardService : Service() {
                     lastQueryEnd = now
 
                     val pkg = visit.packageName
+                    if (!pkg.isNullOrBlank() && BlockScreenDismissal.shouldSuppress(pkg, packageName)) {
+                        delay(400L)
+                        continue
+                    }
                     if (!pkg.isNullOrBlank() && pkg != packageName && pkg !in systemManagementPackages) {
                         // Native Android App Blocking (never interferes with Play Store or installing new apps/browsers;
                         // SiteShield uninstall protection is enforced specifically for SiteShield via Device Admin & Browser Guard)
@@ -174,12 +191,19 @@ class UsageGuardService : Service() {
                             repository.shouldBlockApp(applicationContext, blockedApp)
                         ) {
                             lastBlockedTimestamp = elapsed
-                            visit.recordOnce { repository.recordAppIntercept(blockedApp) }
+                            visit.recordOnce { scope.launch { repository.recordAppIntercept(blockedApp) } }
                             launchOverlay(
                                 host = blockedApp.name,
                                 rule = blockedApp.packageName,
                                 isForceTamper = false,
-                                itemHardBlockUntilMs = blockedApp.hardBlockUntilMs
+                                itemHardBlockUntilMs = blockedApp.hardBlockUntilMs,
+                                sourcePackage = pkg,
+                                blockKind = BlockedItemKind.APP.wireValue,
+                                permanentlyBlocked = isPermanentlyForceBlocked(
+                                    blockedApp.forceLocked,
+                                    blockedApp.hardBlockUntilMs,
+                                    System.currentTimeMillis()
+                                )
                             )
                         }
                     }
@@ -203,8 +227,16 @@ class UsageGuardService : Service() {
         host: String,
         rule: String,
         isForceTamper: Boolean,
-        itemHardBlockUntilMs: Long = 0L
+        itemHardBlockUntilMs: Long = 0L,
+        sourcePackage: String,
+        blockKind: String = if (isForceTamper) {
+            BlockedItemKind.FORCE_MODE.wireValue
+        } else {
+            BlockedItemKind.APP.wireValue
+        },
+        permanentlyBlocked: Boolean = false
     ) {
+        val requestId = BlockedScreenRequest.begin()
         val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -216,19 +248,31 @@ class UsageGuardService : Service() {
             putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, rule)
             putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, isForceTamper)
             putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, itemHardBlockUntilMs)
+            putExtra(BlockedOverlayActivity.EXTRA_BLOCK_KIND, blockKind)
+            putExtra(BlockedOverlayActivity.EXTRA_IS_PERMANENTLY_BLOCKED, permanentlyBlocked)
+            putExtra(BlockedOverlayActivity.EXTRA_SOURCE_PACKAGE, sourcePackage)
+            putExtra(BlockedOverlayActivity.EXTRA_RETURN_TO_HOME, true)
+            putExtra(BlockedOverlayActivity.EXTRA_PRESENTATION_ID, requestId)
         }
         startActivity(blockIntent)
         // Fallback for OEMs (e.g., Xiaomi MIUI / HyperOS) that silently block background startActivity()
         // unless "Display pop-up windows while running in the background" is enabled.
         scope.launch {
             delay(250L)
-            if (!BlockedOverlayActivity.isForeground && VpnCoexistenceHelper.hasOverlayPermission(applicationContext)) {
+            if (!BlockedOverlayActivity.isForeground &&
+                VpnCoexistenceHelper.hasOverlayPermission(applicationContext) &&
+                BlockedScreenRequest.shouldShowFallback(requestId)
+            ) {
                 OverlayBlockerWindow.show(
                     context = applicationContext,
                     blockedHost = host,
-                    matchedRule = rule,
                     isForceTamper = isForceTamper,
-                    itemHardBlockUntilMs = itemHardBlockUntilMs
+                    itemHardBlockUntilMs = itemHardBlockUntilMs,
+                    blockKind = blockKind,
+                    permanentlyBlocked = permanentlyBlocked,
+                    sourcePackage = sourcePackage,
+                    returnToHome = true,
+                    presentationId = requestId
                 )
             }
         }

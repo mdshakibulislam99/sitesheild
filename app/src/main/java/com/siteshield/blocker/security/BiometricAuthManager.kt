@@ -40,32 +40,20 @@ object BiometricAuthManager {
         return biometricOk || isDeviceSecure(context)
     }
 
-    /**
-     * Launches the Android system verification prompt (Fingerprint, Face Unlock, PIN, Pattern, or Password).
-     * Automatically falls back to Device PIN / Pattern / Password whenever fingerprint/biometric is not available.
-     * When requireVerification = true (e.g. Hard Block), activation is strictly rejected if no device lock
-     * (fingerprint, face, PIN, pattern, or password) is set up or if verification is cancelled/fails.
-     */
+    // Only Android's successful authentication callback may authorize an action.
     fun authenticate(
         activity: FragmentActivity,
         title: String,
         subtitle: String,
         allowDeviceCredential: Boolean = SecurityPrefs.isDeviceCredentialFallbackAllowed(activity),
-        requireVerification: Boolean = false,
         onSuccess: () -> Unit,
-        onError: (String) -> Unit = {}
+        onError: (String) -> Unit
     ) {
         val biometricReady = hasBiometricEnrolled(activity)
-        val deviceLockReady = isDeviceSecure(activity)
-        // If fingerprint/biometric isn't available on the phone, automatically fall back to PIN/Pattern/Password
-        val useDeviceCredential = allowDeviceCredential || (!biometricReady && deviceLockReady)
-
+        val useDeviceCredential = allowDeviceCredential
         if (!canAuthenticate(activity, useDeviceCredential)) {
-            if (requireVerification) {
-                onError("Device verification is required. Set up a fingerprint, face unlock, PIN, pattern, or password in Android Settings before activating Hard Block.")
-            } else {
-                onSuccess()
-            }
+            onError(if (useDeviceCredential) "Set up a screen lock or biometrics in Android Settings and try again."
+                else "Biometrics unavailable. Check biometric enrollment in Android Settings and try again.")
             return
         }
 
@@ -81,50 +69,40 @@ object BiometricAuthManager {
                 onError(errString.toString())
             }
 
-            override fun onAuthenticationFailed() {
-                super.onAuthenticationFailed()
-                if (!requireVerification) {
-                    onError("Verification failed. Access denied.")
-                }
-            }
-        }
-
-        val prompt = BiometricPrompt(activity, executor, callback)
-        val builder = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setConfirmationRequired(true)
-
-        if (useDeviceCredential) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val authenticators = if (biometricReady) {
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                } else {
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                }
-                builder.setAllowedAuthenticators(authenticators)
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setDeviceCredentialAllowed(true)
-            }
-        } else {
-            builder.setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
-            )
-            builder.setNegativeButtonText("Cancel")
         }
 
         try {
+            val prompt = BiometricPrompt(activity, executor, callback)
+            val builder = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setConfirmationRequired(true)
+
+            if (useDeviceCredential) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val authenticators = if (biometricReady) {
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    } else {
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    }
+                    builder.setAllowedAuthenticators(authenticators)
+                } else {
+                    @Suppress("DEPRECATION")
+                    builder.setDeviceCredentialAllowed(true)
+                }
+            } else {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+                builder.setNegativeButtonText("Cancel")
+            }
+
             prompt.authenticate(builder.build())
         } catch (_: Exception) {
-            if (requireVerification) {
-                onError("Unable to open Android device security prompt. Hard Block was not activated.")
-            } else {
-                onSuccess()
-            }
+            onError("Android verification could not start. Try again.")
         }
     }
 }

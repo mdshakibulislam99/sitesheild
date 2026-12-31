@@ -10,7 +10,6 @@ object DefaultSeedData {
     const val CUSTOM_BLOCK_MESSAGE: String = "Stay focused. Your future self will thank you."
     const val THEME_MODE: String = "system"
     const val STRICT_MODE_ENABLED: Boolean = false
-    const val STRICT_MODE_PIN: String = "2580"
     const val FORCE_MODE_DEFAULT_MINUTES: Long = 10080L
     const val FORCE_MODE_RECOVERY_NOTE: String = "Staying focused and reclaiming my time and clarity."
     const val FINGERPRINT_APP_LOCK_ENABLED: Boolean = false

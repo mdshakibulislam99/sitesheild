@@ -35,7 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "siteshield_blocker.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .openHelperFactory(EncryptedDatabase)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

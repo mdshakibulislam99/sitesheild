@@ -19,6 +19,12 @@ interface BlockedSiteDao {
     @Query("SELECT * FROM blocked_sites WHERE enabled = 1")
     suspend fun getEnabledSites(): List<BlockedSiteEntity>
 
+    @Query("SELECT * FROM blocked_sites WHERE enabled = 1 AND domain IN (:domains) ORDER BY id")
+    suspend fun enabledCandidates(domains: List<String>): List<BlockedSiteEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM blocked_sites WHERE enabled = 1 AND hardBlockUntilMs > :now)")
+    suspend fun hasActiveSiteLock(now: Long): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSite(site: BlockedSiteEntity): Long
 
@@ -116,11 +122,14 @@ interface BlockedSiteDao {
     fun blockedSince(since: Long): Flow<Int>
 
     // Logs
-    @Query("SELECT * FROM dns_logs ORDER BY timestamp DESC LIMIT 4")
+    @Query("SELECT * FROM dns_logs WHERE blocked = 1 ORDER BY timestamp DESC, id DESC LIMIT 2")
     fun observeRecentLogs(): Flow<List<DnsLogEntity>>
 
     @Insert
     suspend fun insertLog(entry: DnsLogEntity)
+
+    @Query("DELETE FROM dns_logs WHERE timestamp < :cutoff")
+    suspend fun deleteLogsBefore(cutoff: Long)
 
     @Query("DELETE FROM dns_logs")
     suspend fun clearLogs()

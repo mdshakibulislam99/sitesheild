@@ -1,66 +1,89 @@
 package com.siteshield.blocker.ui
 
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.siteshield.blocker.data.DnsLogEntity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.siteshield.blocker.data.BlockedAppEntity
+import com.siteshield.blocker.data.BlockedSiteEntity
+import com.siteshield.blocker.data.EnginePrefs
 import com.siteshield.blocker.data.StreakSnapshot
+import com.siteshield.blocker.data.dayStart
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 
-internal data class ActiveLock(val label: String, val kind: String, val untilMs: Long)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun DashboardTopBar(locked: Boolean, onHardMode: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets)
+            .padding(horizontal = 14.dp).heightIn(min = 50.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("SiteShield", Modifier.align(Alignment.CenterVertically).padding(end = 8.dp), color = colors.onSurface,
+            fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-.5).sp, fontWeight = FontWeight.Bold)
+        Surface(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            onClick = onHardMode,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            color = if (locked) colors.primaryContainer else colors.surface,
+            contentColor = if (locked) colors.onPrimaryContainer else colors.onSurfaceVariant
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(LucideIcons.Lock, null, Modifier.size(16.dp))
+                Text(if (locked) "Hard Mode · On" else "Hard Mode · Off",
+                    fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun ShieldDashboardTab(
     accessibilityGuardActive: Boolean,
+    notificationsGranted: Boolean,
     usageGuardRunning: Boolean,
+    usageAccessGranted: Boolean,
     overlayGranted: Boolean,
     forceModeActive: Boolean,
-    forceRemainingText: State<String>,
-    hardBlockAntiUninstallActive: Boolean,
+    locked: Boolean,
     effectiveLockRemainingText: State<String>,
-    activeHardBlocks: List<ActiveLock>,
     deviceAdminActive: Boolean,
-    onRestoreProtection: () -> Unit,
-    biometricLockEnabled: Boolean,
-    activeSitesCount: Int,
-    activeAppsCount: Int,
+    sites: List<BlockedSiteEntity>,
+    apps: List<BlockedAppEntity>,
     activeKeywordsCount: Int,
-    enabledSchedulesCount: Int,
-    activeNowSchedulesCount: Int,
     viewModel: MainViewModel,
-    streak: StreakSnapshot,
-    logs: List<DnsLogEntity>,
-    domainInput: String,
-    onDomainInputChange: (String) -> Unit,
-    onAddDomain: () -> Unit,
-    onCheckInStreak: () -> Unit,
     onToggleUsageGuard: (Boolean) -> Unit,
     focusUntilMs: Long,
     onStartFocusSession: (Int) -> Unit,
@@ -68,135 +91,159 @@ internal fun ShieldDashboardTab(
     onOpenSetupWizard: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
-    onOpenForceMode: () -> Unit,
-    onNavigateTab: (Int) -> Unit
+    onOpenHardMode: () -> Unit
 ) {
-    val locked = forceModeActive || hardBlockAntiUninstallActive
-    val needsOverlay = (usageGuardRunning || accessibilityGuardActive) && !overlayGranted
-    val appReady = (usageGuardRunning || accessibilityGuardActive) && overlayGranted
+    val canMonitorApps = accessibilityGuardActive || (usageGuardRunning && usageAccessGranted)
+    val status = protectionStatus(canMonitorApps && overlayGranted, accessibilityGuardActive)
     val colors = MaterialTheme.colorScheme
-    val card = RoundedCornerShape(20.dp)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)
     ) {
-        item("overview") {
-            Surface(shape = card) {
+        item("focus") {
+            Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Column {
-                    ScenicHeader(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(start = 20.dp, top = 20.dp, bottom = 22.dp, end = 76.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).background(
-                                    if (appReady || accessibilityGuardActive) Color(0xFF7BE4BA) else Color(0xFFFFD998),
-                                    CircleShape
-                                ))
-                                Spacer(Modifier.width(8.dp))
-                                Text("PROTECTION", color = Color(0xFFCCECE6), letterSpacing = 1.5.sp,
-                                    fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                            Text(when {
-                                appReady && accessibilityGuardActive -> "Protected"
-                                appReady || accessibilityGuardActive -> "Partially protected"
-                                deviceAdminActive -> "Uninstall guard on"
-                                usageGuardRunning -> "Finish setup"
-                                else -> "Paused"
-                            }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 34.sp)
-                            Text(when {
-                                needsOverlay -> "Allow the block screen to appear."
-                                appReady && accessibilityGuardActive -> "App and website blocking is on."
-                                appReady -> "Website blocking is off."
-                                accessibilityGuardActive -> "App blocker is off."
-                                else -> "Choose a blocker below to begin."
-                            }, color = Color(0xFFE0F4EE), fontSize = 14.sp, lineHeight = 20.sp)
+                    FocusHeader(focusUntilMs, status, forceModeActive,
+                        onStartFocusSession, onEndFocusSession, onOpenSetupWizard)
+                    TodayStats(viewModel, focusUntilMs)
+                }
+            }
+        }
+        val missing = buildList {
+            if (!accessibilityGuardActive) add("Browser Guard")
+            if (!overlayGranted) add("Display over apps")
+            if (!usageAccessGranted) add("Usage access")
+            if (!notificationsGranted) add("Notifications")
+        }
+        if (missing.isNotEmpty()) {
+            item("permission_recovery") {
+                Surface(onClick = onOpenSetupWizard, shape = RoundedCornerShape(16.dp),
+                    color = colors.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Review permissions", fontWeight = FontWeight.SemiBold)
+                            Text("Off · " + missing.joinToString(", "), style = MaterialTheme.typography.bodySmall)
                         }
-                    }
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        DashboardRow(Icons.Outlined.Smartphone, "App blocker",
-                            when {
-                                needsOverlay -> "Allow display over other apps"
-                                accessibilityGuardActive -> "$activeAppsCount apps selected · Silent mode"
-                                else -> "$activeAppsCount apps selected"
-                            },
-                            onClick = if (needsOverlay) onOpenOverlaySettings else null,
-                            modifier = when {
-                                needsOverlay -> Modifier
-                                accessibilityGuardActive -> Modifier
-                                else -> Modifier.toggleable(
-                                    value = usageGuardRunning, enabled = !locked || !usageGuardRunning,
-                                    role = Role.Switch, onValueChange = onToggleUsageGuard
-                                )
-                            }
-                        ) {
-                            if (needsOverlay) {
-                                Icon(Icons.Outlined.ChevronRight, null)
-                            } else if (accessibilityGuardActive) {
-                                Text("On", color = colors.primary, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                Switch(checked = usageGuardRunning, onCheckedChange = null,
-                                    enabled = !locked || !usageGuardRunning)
-                            }
-                        }
-                        HorizontalDivider(color = colors.surfaceVariant)
-                        DashboardRow(Icons.Outlined.Language, "Browser blocker",
-                            "$activeSitesCount sites · $activeKeywordsCount filters", onOpenAccessibilitySettings) {
-                            Text(if (accessibilityGuardActive) "On" else "Set up",
-                                color = colors.primary, fontWeight = FontWeight.SemiBold)
-                            Icon(Icons.Outlined.ChevronRight, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        }
-                        HorizontalDivider(color = colors.surfaceVariant)
-                        DashboardRow(Icons.Outlined.Lock, "Hard Mode",
-                            when {
-                                locked && !deviceAdminActive -> "Active · Protection disabled"
-                                locked -> "Active · Uninstall protected"
-                                else -> "Off"
-                            },
-                            if (locked && !deviceAdminActive) onRestoreProtection else onOpenForceMode) {
-                            Text(when {
-                                locked && !deviceAdminActive -> "Restore"
-                                locked -> effectiveLockRemainingText.value
-                                else -> "Turn on"
-                            }, color = if (locked) colors.error else colors.primary, fontWeight = FontWeight.SemiBold)
-                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = colors.primary)
-                        }
+                        Icon(LucideIcons.ChevronRight, contentDescription = null)
                     }
                 }
             }
         }
-        item("today") { TodayStats(viewModel, focusUntilMs) }
-        item("focus") {
-            FocusCard(focusUntilMs, forceModeActive, appReady || accessibilityGuardActive,
-                onStartFocusSession, onEndFocusSession, onOpenSetupWizard)
-        }
-        item("progress") {
-            Surface(shape = card) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    DashboardRow(Icons.Outlined.LocalFireDepartment, "${streak.currentDays}-day streak",
-                        "Best ${streak.bestDays} · Goal ${streak.goalDays} days", null) {
-                        if (streak.checkedInToday) {
-                            Icon(Icons.Outlined.CheckCircle, "Checked in today", tint = colors.primary)
-                        } else {
-                            FilledTonalButton(onClick = onCheckInStreak, contentPadding = PaddingValues(horizontal = 16.dp)) {
-                                Text("Check in")
-                            }
-                        }
+        item("guards") {
+            DashboardSection("GUARDS") {
+                val needsOverlay = canMonitorApps && !overlayGranted
+                val needsUsage = !accessibilityGuardActive && !usageAccessGranted
+                val canToggle = !locked || !usageGuardRunning
+                val appCount = apps.count { it.enabled }
+                val appLabel = if (appCount == 1) "1 app" else "$appCount apps"
+                GuardRow(
+                    icon = LucideIcons.Smartphone,
+                    title = "App blocker",
+                    detail = when {
+                        needsOverlay -> "Allow display over other apps"
+                        needsUsage -> "Allow usage access"
+                        accessibilityGuardActive -> "Silent mode · $appLabel"
+                        else -> appLabel
+                    },
+                    modifier = when {
+                        needsOverlay -> Modifier.clickable(onClick = onOpenOverlaySettings)
+                        needsUsage -> Modifier.clickable(onClick = onOpenSetupWizard)
+                        accessibilityGuardActive -> Modifier
+                        else -> Modifier.toggleable(value = usageGuardRunning, enabled = canToggle,
+                            role = Role.Switch, onValueChange = onToggleUsageGuard)
                     }
+                ) {
+                    when {
+                        needsOverlay || needsUsage -> GuardAction("Set up")
+                        accessibilityGuardActive -> GuardAction("On", showArrow = false)
+                        else -> Switch(checked = usageGuardRunning, onCheckedChange = null, enabled = canToggle)
+                    }
+                }
+                SectionDivider()
+                val siteCount = sites.count { it.enabled }
+                val siteLabel = if (siteCount == 1) "1 site" else "$siteCount sites"
+                val filterLabel = if (activeKeywordsCount == 1) "1 filter" else "$activeKeywordsCount filters"
+                GuardRow(LucideIcons.Globe, "Browser blocker", "$siteLabel · $filterLabel",
+                    Modifier.clickable(onClick = onOpenAccessibilitySettings)) {
+                    GuardAction(if (accessibilityGuardActive) "On" else "Set up")
+                }
+                SectionDivider()
+                GuardRow(
+                    icon = LucideIcons.Lock,
+                    title = "Hard Mode",
+                    detail = when {
+                        locked && !deviceAdminActive -> "Active · Protection disabled"
+                        locked -> "Active · Uninstall protected"
+                        else -> "No active hard blocks"
+                    },
+                    modifier = Modifier.clickable(onClick = onOpenHardMode),
+                    tint = colors.onSurfaceVariant
+                ) {
+                    GuardAction(
+                        if (locked) effectiveLockRemainingText.value else "View",
+                        warning = locked && !deviceAdminActive
+                    )
                 }
             }
         }
         item("activity") {
-            Surface(shape = card) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Recent activity", fontWeight = FontWeight.Bold)
-                    if (logs.isEmpty()) Text("No blocked attempts yet.", color = colors.onSurfaceVariant)
-                    val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
-                    logs.forEach { entry ->
-                        Row {
-                            Text(entry.domain, modifier = Modifier.weight(1f), fontSize = 14.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(format.format(Date(entry.timestamp)), fontSize = 13.sp, color = colors.onSurfaceVariant)
-                        }
+            val logs by viewModel.logs.collectAsStateWithLifecycle()
+            val blocks = remember(logs, sites, apps) { logs.map { it.asRecentBlock(sites, apps) } }
+            DashboardSection("RECENT BLOCKS") {
+                RecentBlocks(blocks)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusHeader(
+    until: Long, status: ProtectionStatus, forceModeActive: Boolean,
+    onStart: (Int) -> Unit, onEnd: () -> Unit, onSetup: () -> Unit
+) {
+    var displayedUntil by remember(until) { mutableLongStateOf(until) }
+    val now = key(displayedUntil) { clockUntil(displayedUntil) }
+    val active by remember(now, displayedUntil) {
+        derivedStateOf { displayedUntil > now.value }
+    }
+    val paused = status == ProtectionStatus.Paused
+    ScenicHeader(Modifier.fillMaxWidth(), sceneAt(localMinute().value.hour)) {
+        Column(Modifier.padding(horizontal = 17.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val dot = if (status == ProtectionStatus.Protected) Color(0xFF47E8AE) else Color(0xFFFCD58C)
+                        Box(Modifier.size(8.dp).background(dot, CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                        Text(status.label, color = Color(0xFFCCFBF1), fontSize = 10.sp, lineHeight = 14.sp,
+                            letterSpacing = 1.7.sp, fontWeight = FontWeight.Bold)
                     }
+                    Text(if (active) "Focus session active" else "Focus session",
+                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                        lineHeight = 23.sp, letterSpacing = .15.sp)
+                }
+                if (active && !forceModeActive) {
+                    HeaderAction("End", "End focus session") {
+                        displayedUntil = 0L
+                        onEnd()
+                    }
+                } else if (paused) {
+                    HeaderAction("Set up", "Set up blocking", onSetup)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                if (active) {
+                    FocusTimer(displayedUntil, now)
+                } else {
+                    FocusPresets(
+                        paused,
+                        onStart = { minutes ->
+                            displayedUntil = System.currentTimeMillis() + minutes * 60_000L
+                            onStart(minutes)
+                        },
+                        onSetup = onSetup
+                    )
                 }
             }
         }
@@ -204,97 +251,189 @@ internal fun ShieldDashboardTab(
 }
 
 @Composable
-private fun DashboardRow(
-    icon: ImageVector, title: String, detail: String, onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-    trailing: @Composable RowScope.() -> Unit = {
-        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun HeaderAction(label: String, description: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, shape = CircleShape,
+        color = Color(0xCC123944), contentColor = Color.White,
+        modifier = Modifier.offset(y = 4.dp).semantics { contentDescription = description }
+    ) {
+        Text(label, Modifier.padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 12.sp,
+            lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
     }
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
-        .heightIn(min = 64.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f).padding(end = 6.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp)
-            Text(detail, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant)
+}
+
+@Composable
+private fun FocusTimer(until: Long, now: State<Long>) {
+    Text(focusCountdown(until - now.value), color = Color.White,
+        fontSize = 30.sp, lineHeight = 38.sp, fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+}
+
+@Composable
+private fun FocusPresets(paused: Boolean, onStart: (Int) -> Unit, onSetup: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (minutes in listOf(25, 45, 60, 120)) {
+            val primary = minutes == 25
+            Surface(
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = if (paused) "Set up blocking for $minutes minutes of focus"
+                        else "Start $minutes minutes of focus"
+                },
+                onClick = { if (paused) onSetup() else onStart(minutes) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (primary) Color.White else Color.White.copy(alpha = .18f),
+                contentColor = if (primary) Color(0xFF0F766E) else Color.White
+            ) {
+                Text(if (minutes < 60) "${minutes}m" else "${minutes / 60}h",
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center,
+                    fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+            }
         }
+    }
+}
+
+@Composable
+private fun TodayStats(model: MainViewModel, until: Long) {
+    val context = LocalContext.current
+    // Update when a focused minute completes, at expiry, or at the next wall-clock minute.
+    val now by remember(context, until) {
+        flow {
+            while (true) {
+                val time = System.currentTimeMillis()
+                emit(time)
+                val nextMinute = 60_000L - time % 60_000L
+                val wait = if (until > time) {
+                    val focused = EnginePrefs.focusedToday(context, time)
+                    minOf(nextMinute, 60_000L - focused % 60_000L, until - time)
+                } else nextMinute
+                delay(wait)
+            }
+        }
+    }.collectAsStateWithLifecycle(initialValue = System.currentTimeMillis())
+    val midnight = dayStart(now)
+    LaunchedEffect(midnight) { model.refreshStreak() }
+    val blocked by remember(model, midnight) { model.blockedSince(midnight) }.collectAsStateWithLifecycle(0)
+    val minutes = remember(now, until) { EnginePrefs.focusedToday(context, now) / 60_000L }
+    val streak by model.streak.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Stat("$blocked", "Blocked today", Modifier.weight(1f))
+        VerticalDivider(Modifier.padding(vertical = 2.dp), color = colors.outlineVariant)
+        Stat("${minutes}m", "Focused", Modifier.weight(1f))
+        VerticalDivider(Modifier.padding(vertical = 2.dp), color = colors.outlineVariant)
+        val checkIn = if (streak.checkedInToday) Modifier else Modifier.clickable(
+            role = Role.Button, onClickLabel = "Check in", onClick = model::checkInRecoveryStreak
+        )
+        Stat("${streak.currentDays}d", "Streak", Modifier.weight(1f).then(checkIn), streak)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Stat(value: String, label: String, modifier: Modifier, streak: StreakSnapshot? = null) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.heightIn(min = 49.dp).padding(horizontal = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            Text(value, Modifier.align(Alignment.CenterVertically), fontSize = 18.sp, lineHeight = 24.sp,
+                fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            if (streak != null) {
+                Box(Modifier.align(Alignment.CenterVertically).background(colors.primaryContainer, CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)) {
+                    if (streak.checkedInToday) {
+                        Icon(LucideIcons.Check, "Checked in today", Modifier.size(14.dp), tint = colors.onPrimaryContainer)
+                    } else {
+                        Text("Check in", color = colors.onPrimaryContainer, fontSize = 10.sp, lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        Text(label, fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun DashboardSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Text(title, Modifier.padding(start = 4.dp, top = 16.dp, bottom = 7.dp).semantics { heading() },
+        color = colors.onSurfaceVariant, fontSize = 11.sp, lineHeight = 16.sp,
+        fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+    Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Column(Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 17.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun GuardRow(
+    icon: ImageVector, title: String, detail: String, modifier: Modifier,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    trailing: @Composable RowScope.() -> Unit
+) {
+    Row(modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 17.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(18.dp), tint = tint)
+        Spacer(Modifier.width(12.dp))
+        RowLabels(title, detail)
         trailing()
     }
 }
 
 @Composable
-private fun FocusCard(
-    until: Long, forceModeActive: Boolean, hasGuard: Boolean,
-    onStart: (Int) -> Unit, onEnd: () -> Unit, onSetup: () -> Unit
-) {
-    val now by clockUntil(until)
-    val active = until > now
-    val colors = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Timer, null, tint = colors.primary)
-                Spacer(Modifier.width(10.dp))
-                Text(if (active) "Focus session" else "Start a focus session", fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f))
-                if (active && !forceModeActive) TextButton(onClick = onEnd) { Text("End session") }
-            }
-            if (active) {
-                Text(formatDurationMs(until - now), fontSize = 30.sp, color = colors.primary,
-                    fontWeight = FontWeight.Bold)
-                if (!hasGuard) TextButton(onClick = onSetup) { Text("Set up blocking") }
-            } else {
-                if (!hasGuard) TextButton(onClick = onSetup) { Text("Set up blocking first") }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(25, 45, 60, 120).forEach { minutes ->
-                        Button(
-                            colors = if (minutes == 25) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
-                                contentDescription = "Start $minutes minutes of focus"
-                            },
-                            onClick = { if (hasGuard) onStart(minutes) else onSetup() }, shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(0.dp)
-                        ) { Text(if (minutes < 60) "${minutes}m" else "${minutes / 60}h", fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold) }
-                    }
-                }
-            }
-        }
+private fun RowScope.RowLabels(title: String, detail: String) {
+    Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp,
+            letterSpacing = .15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(detail, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = .25.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
+@Composable
+private fun GuardAction(label: String, showArrow: Boolean = true, warning: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val tint = if (warning) colors.error else colors.primary
+    Text(label, color = tint, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    if (showArrow) {
+        Spacer(Modifier.width(4.dp))
+        Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = tint)
+    }
+}
 
 @Composable
-private fun TodayStats(model: MainViewModel, until: Long) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val now by remember {
-        kotlinx.coroutines.flow.flow {
-            while (true) {
-                val time = System.currentTimeMillis()
-                emit(time)
-                kotlinx.coroutines.delay(60_000 - time % 60_000)
-            }
-        }
-    }.collectAsStateWithLifecycle(initialValue = System.currentTimeMillis())
-    val midnight = com.siteshield.blocker.data.dayStart(now)
-    LaunchedEffect(midnight) { model.refreshStreak() }
-    val blocked by remember(midnight) { model.blockedSince(midnight) }.collectAsStateWithLifecycle(0)
-    val minutes = remember(now, until) {
-        com.siteshield.blocker.data.EnginePrefs.focusedToday(context, System.currentTimeMillis()) / 60000L
+private fun RecentBlocks(blocks: List<RecentBlock>) {
+    val colors = MaterialTheme.colorScheme
+    if (blocks.isEmpty()) {
+        Text("No blocked attempts yet.", Modifier.padding(17.dp), fontSize = 14.sp, color = colors.onSurfaceVariant)
+        return
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf("Blocked today" to "$blocked", "Focus today" to "$minutes min").forEachIndexed { index, (title, value) ->
-            Surface(Modifier.weight(1f), shape = RoundedCornerShape(18.dp)) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(if (index == 0) Icons.Outlined.Shield else Icons.Outlined.Schedule, null,
-                            Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text(title, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text(value, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
+    val context = LocalContext.current
+    val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
+    val dateFormat = DateFormat.getDateInstance(DateFormat.SHORT)
+    val today = dayStart(System.currentTimeMillis())
+    blocks.forEachIndexed { index, block ->
+        if (index > 0) SectionDivider()
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 17.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            RowLabels(block.title, block.category)
+            val date = Date(block.timestamp)
+            Column(horizontalAlignment = Alignment.End) {
+                if (block.timestamp < today) {
+                    Text(dateFormat.format(date), color = colors.onSurfaceVariant, fontSize = 11.sp, lineHeight = 15.sp)
                 }
+                Text(timeFormat.format(date), color = colors.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
     }

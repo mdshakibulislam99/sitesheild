@@ -19,6 +19,8 @@ class DailyResetWorker(
     override suspend fun doWork(): Result {
         val repository = BlockerRepository(AppDatabase.getInstance(applicationContext))
         repository.resetDailyUsageCounters()
+        AppDatabase.getInstance(applicationContext).blockedSiteDao()
+            .deleteLogsBefore(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30))
         return Result.success()
     }
 

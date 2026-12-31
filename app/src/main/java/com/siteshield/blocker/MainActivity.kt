@@ -18,7 +18,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -34,6 +33,7 @@ import com.siteshield.blocker.ui.BlockedOverlayActivity
 import com.siteshield.blocker.ui.MainViewModel
 import com.siteshield.blocker.ui.SiteShieldApp
 import com.siteshield.blocker.ui.theme.SiteShieldTheme
+import com.siteshield.blocker.ui.theme.applySiteShieldSystemBars
 import com.siteshield.blocker.usage.DailyResetWorker
 import com.siteshield.blocker.usage.UsageGuardService
 import com.siteshield.blocker.usage.UsageTracker
@@ -48,13 +48,13 @@ class MainActivity : FragmentActivity() {
     private val overlayActive = mutableStateOf(false)
     private val deviceAdminActive = mutableStateOf(false)
     private val batteryUnrestricted = mutableStateOf(false)
+    private var notificationRequestSent = false
+    private val notificationsActive = mutableStateOf(true)
     private val forceModeActive = mutableStateOf(false)
     private val forceRemainingText = mutableStateOf("00:00:00")
     private val hardBlockAntiUninstallActive = mutableStateOf(false)
     private val effectiveLockRemainingText = mutableStateOf("00:00:00")
-    private val forceRecoveryNote = mutableStateOf("")
     private val biometricLockEnabled = mutableStateOf(true)
-    private val forceModeFingerprintRequired = mutableStateOf(true)
     private val settingsFingerprintRequired = mutableStateOf(true)
     private val lockOnBackground = mutableStateOf(true)
     private val deviceCredentialFallback = mutableStateOf(true)
@@ -63,23 +63,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         ForceModePrefs.reconcileAfterBoot(applicationContext)
         ShieldDeviceAdminReceiver.syncAutoReleaseIfUnlocked(applicationContext)
         DailyResetWorker.enqueue(applicationContext)
         refreshSystemStates()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                1001
-            )
-        }
-        isAppUnlocked.value = !com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) || !biometricLockEnabled.value
+        isAppUnlocked.value = !biometricLockEnabled.value
 
         setContent {
             val engineCfg by viewModel.engineConfig.collectAsStateWithLifecycle()
@@ -90,14 +79,7 @@ class MainActivity : FragmentActivity() {
             }
 
             SideEffect {
-                val statusBarBg = if (darkTheme) {
-                    androidx.compose.ui.graphics.Color(0xFF0B111C).toArgb()
-                } else {
-                    androidx.compose.ui.graphics.Color(0xFFF2F4F7).toArgb()
-                }
-                @Suppress("DEPRECATION")
-                window.statusBarColor = statusBarBg
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !darkTheme
+                window.applySiteShieldSystemBars(darkTheme)
             }
 
             val needsLockTicker = forceModeActive.value || hardBlockAntiUninstallActive.value
@@ -127,29 +109,24 @@ class MainActivity : FragmentActivity() {
                     overlayGranted = overlayActive.value,
                     deviceAdminActive = deviceAdminActive.value,
                     batteryUnrestricted = batteryUnrestricted.value,
+                    notificationsGranted = notificationsActive.value,
                     forceModeActive = forceModeActive.value,
                     forceRemainingText = forceRemainingText,
                     hardBlockAntiUninstallActive = hardBlockAntiUninstallActive.value,
                     effectiveLockRemainingText = effectiveLockRemainingText,
-                    forceRecoveryNote = forceRecoveryNote.value,
                     biometricLockEnabled = biometricLockEnabled.value,
-                    forceModeFingerprintRequired = forceModeFingerprintRequired.value,
                     settingsFingerprintRequired = settingsFingerprintRequired.value,
                     lockOnBackground = lockOnBackground.value,
                     deviceCredentialFallback = deviceCredentialFallback.value,
                     isAppUnlocked = isAppUnlocked.value,
                     biometricError = biometricError.value,
+                    onProtectedChange = ::guardRuleChange,
                     onRequestUnlock = { promptAppUnlock() },
                     onToggleBiometricLock = { enable ->
-                        guardDisableWithFingerprint(enable, "App Lock") {
+                        verifyOwner("Confirm the App Lock change.") {
                             SecurityPrefs.setAppLockEnabled(this, enable)
                             biometricLockEnabled.value = enable
-                        }
-                    },
-                    onToggleForceModeFingerprint = { required ->
-                        guardDisableWithFingerprint(required, "Force Mode Guard") {
-                            SecurityPrefs.setForceModeFingerprintRequired(this, required)
-                            forceModeFingerprintRequired.value = required
+                            updateCaptureProtection(enable)
                         }
                     },
                     onToggleSettingsFingerprint = { required ->
@@ -165,7 +142,7 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                     onToggleDeviceFallback = { allowed ->
-                        guardDisableWithFingerprint(allowed, "Device PIN Fallback") {
+                        verifyOwner("Confirm the device PIN fallback change.", allowPin = false) {
                             SecurityPrefs.setDeviceCredentialFallbackAllowed(this, allowed)
                             deviceCredentialFallback.value = allowed
                         }
@@ -173,12 +150,9 @@ class MainActivity : FragmentActivity() {
                     onToggleUsageGuard = { enable ->
                         if (!enable && ForceModePrefs.isAnyLockActive(this)) return@SiteShieldApp
                         if (!enable && SecurityPrefs.isSettingsFingerprintRequired(this)) {
-                            BiometricAuthManager.authenticate(
-                                activity = this,
-                                title = "Verify Fingerprint",
-                                subtitle = "Confirm owner identity before pausing App & Force Guard.",
-                                onSuccess = { launchUsageGuardService(start = false) }
-                            )
+                            verifyOwner("Confirm before pausing App Guard.") {
+                                if (!ForceModePrefs.isAnyLockActive(this)) launchUsageGuardService(start = false)
+                            }
                             return@SiteShieldApp
                         }
                         if (enable && !UsageTracker.hasUsageAccessPermission(this)) {
@@ -192,16 +166,6 @@ class MainActivity : FragmentActivity() {
                     },
                     onVerifyFingerprintForHardBlock = { label, durationMins, onVerified, onRejected ->
                         verifyFingerprintForHardBlock(label, durationMins, onVerified, onRejected)
-                    },
-                    onActivateForceMode = { durationMins, note ->
-                        activateForceModeWithFingerprint(durationMins, note) {
-                            refreshSystemStates()
-                        }
-                    },
-                    onExtendForceMode = { extraMins ->
-                        extendForceModeWithFingerprint(extraMins) {
-                            refreshSystemStates()
-                        }
                     },
                     onReleaseDeviceAdmin = {
                         releaseDeviceAdminAfterPeriod()
@@ -221,6 +185,19 @@ class MainActivity : FragmentActivity() {
                     onOpenUsageAccessSettings = {
                         UsageTracker.openUsageAccessSettings(this)
                     },
+                    onOpenNotificationSettings = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !notificationRequestSent &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationRequestSent = true
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+                        } else {
+                            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            })
+                        }
+                    },
                     onRequestDeviceAdmin = {
                         if (ForceModePrefs.isAnyLockActive(this)) {
                             withUninstallProtection { refreshSystemStates() }
@@ -229,8 +206,9 @@ class MainActivity : FragmentActivity() {
                     onRequestIgnoreBattery = {
                         UsageTracker.openBatteryOptimizationSettings(this)
                     },
-                    onPreviewBlockScreen = { previewHost, previewHardBlockUntil ->
+                    onPreviewBlockScreen = { previewHost, previewHardBlockUntil, previewKind ->
                         val previewIntent = Intent(this, BlockedOverlayActivity::class.java).apply {
+                            putExtra(BlockedOverlayActivity.EXTRA_BLOCK_KIND, previewKind)
                             putExtra(BlockedOverlayActivity.EXTRA_BLOCKED_HOST, previewHost)
                             putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, previewHost)
                             putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, false)
@@ -249,12 +227,28 @@ class MainActivity : FragmentActivity() {
             onApply()
             return
         }
-        BiometricAuthManager.authenticate(
-            activity = this,
-            title = "Verify Fingerprint",
-            subtitle = "Confirm owner identity before disabling $label.",
-            onSuccess = onApply
-        )
+        verifyOwner("Confirm before disabling $label.", action = onApply)
+    }
+
+    private fun guardRuleChange(action: () -> Unit) {
+        if (SecurityPrefs.isSettingsFingerprintRequired(this)) {
+            verifyOwner("Confirm this protected change.", action = action)
+        } else action()
+    }
+
+    private fun verifyOwner(
+        message: String,
+        allowPin: Boolean = SecurityPrefs.isDeviceCredentialFallbackAllowed(this),
+        action: () -> Unit
+    ) {
+        BiometricAuthManager.authenticate(this, "Verify identity", message,
+            allowDeviceCredential = allowPin, onSuccess = action,
+            onError = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() })
+    }
+
+    private fun updateCaptureProtection(enabled: Boolean) {
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (enabled) window.addFlags(secure) else window.clearFlags(secure)
     }
 
     override fun onResume() {
@@ -265,8 +259,7 @@ class MainActivity : FragmentActivity() {
         if (usageAccessActive.value) {
             launchUsageGuardService(start = true)
         }
-        if (com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) &&
-            biometricLockEnabled.value &&
+        if (biometricLockEnabled.value &&
             !isAppUnlocked.value
         ) {
             promptAppUnlock()
@@ -276,7 +269,6 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations &&
-            com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) &&
             SecurityPrefs.isAppLockEnabled(this) &&
             SecurityPrefs.isLockOnBackground(this)
         ) {
@@ -286,76 +278,16 @@ class MainActivity : FragmentActivity() {
 
     private fun promptAppUnlock() {
         biometricError.value = null
-        val allowFallback = SecurityPrefs.isDeviceCredentialFallbackAllowed(this) ||
-            (!BiometricAuthManager.hasBiometricEnrolled(this) && BiometricAuthManager.isDeviceSecure(this))
-        if (!BiometricAuthManager.canAuthenticate(this, allowFallback)) {
-            isAppUnlocked.value = true
-            return
-        }
         BiometricAuthManager.authenticate(
             activity = this,
             title = "Unlock SiteShield",
             subtitle = "Use your fingerprint, face, PIN, or pattern to open SiteShield.",
-            allowDeviceCredential = allowFallback,
             onSuccess = {
                 biometricError.value = null
                 isAppUnlocked.value = true
             },
             onError = { msg ->
                 biometricError.value = msg
-            }
-        )
-    }
-
-    fun activateForceModeWithFingerprint(
-        durationMinutes: Long,
-        recoveryNote: String,
-        onActivated: () -> Unit
-    ) {
-        val runActivation = {
-            ForceModePrefs.activateForceMode(this, durationMinutes, recoveryNote)
-            forceModeActive.value = true
-            forceRemainingText.value = ForceModePrefs.formatRemaining(this)
-            forceRecoveryNote.value = recoveryNote
-
-            if (UsageTracker.hasUsageAccessPermission(this)) {
-                launchUsageGuardService(start = true)
-            }
-            onActivated()
-        }
-
-        if (!SecurityPrefs.isForceModeFingerprintRequired(this)) {
-            withUninstallProtection(runActivation)
-            return
-        }
-
-        BiometricAuthManager.authenticate(
-            activity = this,
-            title = "Verify Identity for Force Mode",
-            subtitle = "Confirm your timed commitment. Android Device Admin approval is also required.",
-            allowDeviceCredential = true,
-            onSuccess = { withUninstallProtection(runActivation) }
-        )
-    }
-
-    fun extendForceModeWithFingerprint(extraMinutes: Long, onExtended: () -> Unit) {
-        if (!SecurityPrefs.isForceModeFingerprintRequired(this)) {
-            withUninstallProtection {
-                ForceModePrefs.extendForceMode(this, extraMinutes)
-                onExtended()
-            }
-            return
-        }
-        BiometricAuthManager.authenticate(
-            activity = this,
-            title = "Verify Identity to Extend Lock",
-            subtitle = "Use fingerprint, face, PIN, or pattern before extending Force Mode duration.",
-            allowDeviceCredential = true,
-            onSuccess = {
-                withUninstallProtection {
-                    ForceModePrefs.extendForceMode(this, extraMinutes)
-                    onExtended()
-                }
             }
         )
     }
@@ -376,8 +308,6 @@ class MainActivity : FragmentActivity() {
             activity = this,
             title = "Verify Identity to Hard Block",
             subtitle = "Confirm Hard Block for $label. Android Device Admin approval is also required.",
-            allowDeviceCredential = true,
-            requireVerification = true,
             onSuccess = {
                 withUninstallProtection {
                     val until = System.currentTimeMillis() + durationMinutes.coerceAtLeast(1) * 60_000L
@@ -401,13 +331,13 @@ class MainActivity : FragmentActivity() {
         overlayActive.value = VpnCoexistenceHelper.hasOverlayPermission(this)
         deviceAdminActive.value = ShieldDeviceAdminReceiver.isAdminActive(this)
         batteryUnrestricted.value = UsageTracker.isBatteryUnrestricted(this)
+        notificationsActive.value = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
         forceModeActive.value = ForceModePrefs.isForceModeActive(this)
         forceRemainingText.value = ForceModePrefs.formatRemaining(this)
         hardBlockAntiUninstallActive.value = ForceModePrefs.isHardBlockLockActive(this)
         effectiveLockRemainingText.value = ForceModePrefs.formatEffectiveLockRemaining(this)
-        forceRecoveryNote.value = ForceModePrefs.getRecoveryNote(this)
         biometricLockEnabled.value = SecurityPrefs.isAppLockEnabled(this)
-        forceModeFingerprintRequired.value = SecurityPrefs.isForceModeFingerprintRequired(this)
+        updateCaptureProtection(biometricLockEnabled.value)
         settingsFingerprintRequired.value = SecurityPrefs.isSettingsFingerprintRequired(this)
         lockOnBackground.value = SecurityPrefs.isLockOnBackground(this)
         deviceCredentialFallback.value = SecurityPrefs.isDeviceCredentialFallbackAllowed(this)

@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +33,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,7 +50,6 @@ import com.siteshield.blocker.data.EngineConfigSnapshot
 import com.siteshield.blocker.data.ScheduleRuleEntity
 import com.siteshield.blocker.usage.InstalledAppInfo
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
@@ -119,7 +122,7 @@ private data class BuiltInCategoryPack(
 private val BUILT_IN_PACKS = listOf(
     BuiltInCategoryPack(
         id = "adult",
-        name = "Adult & Porn",
+        name = "Adult content",
         category = "Adult",
         group = "protection",
         description = "Porn, adult video portals, live cams & explicit keywords.",
@@ -150,7 +153,7 @@ private val BUILT_IN_PACKS = listOf(
     ),
     BuiltInCategoryPack(
         id = "social",
-        name = "Social Media",
+        name = "Social media",
         category = "Social",
         group = "distractions",
         description = "Social feeds, timelines, forums & image boards.",
@@ -247,37 +250,35 @@ fun SiteShieldApp(
     overlayGranted: Boolean,
     deviceAdminActive: Boolean,
     batteryUnrestricted: Boolean,
+    notificationsGranted: Boolean,
     forceModeActive: Boolean,
     forceRemainingText: State<String>,
     hardBlockAntiUninstallActive: Boolean,
     effectiveLockRemainingText: State<String>,
-    forceRecoveryNote: String,
     biometricLockEnabled: Boolean,
-    forceModeFingerprintRequired: Boolean,
     settingsFingerprintRequired: Boolean,
     lockOnBackground: Boolean,
     deviceCredentialFallback: Boolean,
     isAppUnlocked: Boolean,
     biometricError: String?,
+    onProtectedChange: (() -> Unit) -> Unit,
     onRequestUnlock: () -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
-    onToggleForceModeFingerprint: (Boolean) -> Unit,
     onToggleSettingsFingerprint: (Boolean) -> Unit,
     onToggleLockOnBackground: (Boolean) -> Unit,
     onToggleDeviceFallback: (Boolean) -> Unit,
     onToggleUsageGuard: (Boolean) -> Unit,
     onVerifyFingerprintForHardBlock: (String, Int, () -> Unit, (String) -> Unit) -> Unit,
-    onActivateForceMode: (Long, String) -> Unit,
-    onExtendForceMode: (Long) -> Unit,
     onReleaseDeviceAdmin: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoRestrictedSettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenPrivateDnsSettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
-    onPreviewBlockScreen: (String, Long) -> Unit
+    onPreviewBlockScreen: (String, Long, String) -> Unit
 ) {
     if (biometricLockEnabled && !isAppUnlocked) {
         BiometricLockScreen(
@@ -290,7 +291,7 @@ fun SiteShieldApp(
     val engineConfig by viewModel.engineConfig.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var newDomainInput by rememberSaveable { mutableStateOf("") }
-    var showForceModeDialog by remember { mutableStateOf(false) }
+    var showHardMode by rememberSaveable { mutableStateOf(false) }
     var showOnboardingWizard by rememberSaveable { mutableStateOf(false) }
 
     if (!engineConfig.onboardingCompleted || showOnboardingWizard) {
@@ -298,12 +299,13 @@ fun SiteShieldApp(
             usageAccessGranted = usageAccessGranted,
             overlayGranted = overlayGranted,
             accessibilityGuardActive = accessibilityGuardActive,
+            notificationsGranted = notificationsGranted,
             batteryUnrestricted = batteryUnrestricted,
-            deviceAdminActive = deviceAdminActive,
             onOpenUsageAccess = onOpenUsageAccessSettings,
             onOpenOverlay = onOpenOverlaySettings,
             onOpenAccessibility = onOpenAccessibilitySettings,
             onOpenAppInfo = onOpenAppInfoRestrictedSettings,
+            onOpenNotifications = onOpenNotificationSettings,
             onRequestBattery = onRequestIgnoreBattery,
             canExit = engineConfig.onboardingCompleted,
             onFinish = {
@@ -318,103 +320,25 @@ fun SiteShieldApp(
     val sites by viewModel.sites.collectAsStateWithLifecycle()
     val apps by viewModel.apps.collectAsStateWithLifecycle()
     val keywords by viewModel.keywords.collectAsStateWithLifecycle()
-    val schedules by viewModel.schedules.collectAsStateWithLifecycle()
-    val activeHardBlocks = remember(sites, apps, hardBlockAntiUninstallActive) {
-        val now = System.currentTimeMillis()
-        val siteLocks = sites.filter { it.hardBlockUntilMs > now }.map {
-            ActiveLock(it.domain, "Website", it.hardBlockUntilMs)
-        }
-        val appLocks = apps.filter { it.hardBlockUntilMs > now }.map {
-            ActiveLock(it.name, "App", it.hardBlockUntilMs)
-        }
-        (siteLocks + appLocks).sortedBy { it.untilMs }
-    }
+    val timedLocks = remember(sites, apps) { timedHardBlocks(sites, apps) }
 
     val tabStates = rememberSaveableStateHolder()
-    val topTitle = when (selectedTab) {
-        0 -> "SiteShield"
-        1 -> "Blocklist"
-        2 -> "Schedules"
-        else -> "Settings"
-    }
-
-    val navItemColors = NavigationBarItemDefaults.colors(
-        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-        selectedIconColor = Teal700,
-        selectedTextColor = Teal700,
-        unselectedIconColor = Slate500,
-        unselectedTextColor = Slate500
-    )
-
+    val locked = forceModeActive || hardBlockAntiUninstallActive
+    val onHardMode = { showHardMode = true }
+    val closeHardMode = { showHardMode = false }
+    androidx.activity.compose.BackHandler(showHardMode, closeHardMode)
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = CanvasBg,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (selectedTab == 0) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_siteshield_logo),
-                                contentDescription = "SiteShield",
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        }
-                        Text(
-                            text = topTitle,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp,
-                            color = Slate900
-                        )
-                    }
-                },
-                actions = {
-                    if (selectedTab == 0) {
-                        TextButton(onClick = { showOnboardingWizard = true }, modifier = Modifier.padding(end = 8.dp)) {
-                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Setup")
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CanvasBg)
-            )
+            if (!showHardMode && selectedTab == 0) {
+                DashboardTopBar(locked, onHardMode)
+            }
         },
         bottomBar = {
-            NavigationBar(containerColor = CardSurface, tonalElevation = 0.dp) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(LucideIcons.Shield, contentDescription = "Shield") },
-                    label = { Text("Shield", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(LucideIcons.Globe, contentDescription = "Blocklist") },
-                    label = { Text("Blocklist", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(LucideIcons.Clock, contentDescription = "Schedule") },
-                    label = { Text("Schedule", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(LucideIcons.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                    colors = navItemColors
-                )
+            SiteNavigation(selectedTab) {
+                showHardMode = false
+                selectedTab = it
             }
         }
     ) { innerPadding ->
@@ -423,53 +347,39 @@ fun SiteShieldApp(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = if (selectedTab <= 2) 12.dp else 16.dp)
         ) {
-            tabStates.SaveableStateProvider(selectedTab) {
+            if (showHardMode) {
+                HardModeScreen(
+                    timedLocks, forceModeActive, forceRemainingText,
+                    sites, apps, keywords, closeHardMode
+                )
+            } else tabStates.SaveableStateProvider(selectedTab) {
                 when (selectedTab) {
                     0 -> ShieldDashboardTab(
+                        notificationsGranted = notificationsGranted,
                         accessibilityGuardActive = accessibilityGuardActive,
                         usageGuardRunning = usageGuardRunning,
-                        forceModeActive = forceModeActive,
-                        forceRemainingText = forceRemainingText,
-                        hardBlockAntiUninstallActive = hardBlockAntiUninstallActive,
-                        effectiveLockRemainingText = effectiveLockRemainingText,
-                        activeHardBlocks = activeHardBlocks,
-                        deviceAdminActive = deviceAdminActive,
-                        onRestoreProtection = onRequestDeviceAdmin,
+                        usageAccessGranted = usageAccessGranted,
                         overlayGranted = overlayGranted,
-                        biometricLockEnabled = biometricLockEnabled,
-                        activeSitesCount = sites.count { it.enabled },
-                        activeAppsCount = apps.count { it.enabled },
+                        forceModeActive = forceModeActive,
+                        locked = locked,
+                        effectiveLockRemainingText = effectiveLockRemainingText,
+                        deviceAdminActive = deviceAdminActive,
+                        sites = sites,
+                        apps = apps,
                         activeKeywordsCount = keywords.count { it.enabled },
-                        enabledSchedulesCount = schedules.count { it.enabled },
-                        activeNowSchedulesCount = schedules.count { isRuleActiveNow(it) },
                         viewModel = viewModel,
-                        streak = viewModel.streak.collectAsStateWithLifecycle().value,
-                        logs = viewModel.logs.collectAsStateWithLifecycle().value,
-                        domainInput = newDomainInput,
-                        onDomainInputChange = { newDomainInput = it },
-                        onAddDomain = {
-                            if (newDomainInput.isNotBlank()) {
-                                viewModel.addDomain(newDomainInput)
-                                newDomainInput = ""
-                            }
-                        },
-                        onCheckInStreak = viewModel::checkInRecoveryStreak,
                         onToggleUsageGuard = onToggleUsageGuard,
                         focusUntilMs = engineConfig.focusSessionUntilMs,
-                        onStartFocusSession = { mins ->
-                            viewModel.startFocusSession(mins)
-                            if (!usageGuardRunning) onToggleUsageGuard(true)
-                        },
+                        onStartFocusSession = viewModel::startFocusSession,
                         onEndFocusSession = {
                             if (!forceModeActive) viewModel.endFocusSession()
                         },
                         onOpenSetupWizard = { showOnboardingWizard = true },
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onOpenOverlaySettings = onOpenOverlaySettings,
-                        onOpenForceMode = { showForceModeDialog = true },
-                        onNavigateTab = { selectedTab = it }
+                        onOpenHardMode = onHardMode
                     )
                     1 -> BlocklistTab(
                         sites = sites,
@@ -477,7 +387,7 @@ fun SiteShieldApp(
                         installedApps = viewModel.installedApps,
                         keywords = keywords,
                         forceModeActive = forceModeActive,
-                        lastDeadlineMs = activeHardBlocks.lastOrNull()?.untilMs ?: 0L,
+                        timedLocks = timedLocks,
                         domainInput = newDomainInput,
                         onDomainInputChange = { newDomainInput = it },
                         onAddDomain = {
@@ -486,73 +396,77 @@ fun SiteShieldApp(
                                 newDomainInput = ""
                             }
                         },
-                        onToggleSite = viewModel::toggleSite,
+                        onToggleSite = { rule ->
+                            if (rule.enabled) onProtectedChange { viewModel.toggleSite(rule) }
+                            else viewModel.toggleSite(rule)
+                        },
                         onVerifyFingerprintForHardBlock = onVerifyFingerprintForHardBlock,
                         onActivateSiteHardBlock = { site, durationMins ->
                             viewModel.activateSiteHardBlock(site, durationMins)
                         },
-                        onSetSiteDailyLimit = viewModel::setSiteDailyLimit,
-                        onToggleSiteForceLock = viewModel::toggleSiteForceLock,
-                        onDeleteSite = viewModel::deleteSite,
+                        onSetSiteDailyLimit = { rule, minutes -> onProtectedChange { viewModel.setSiteDailyLimit(rule, minutes) } },
+                        onToggleSiteForceLock = { rule -> onProtectedChange { viewModel.toggleSiteForceLock(rule) } },
+                        onDeleteSite = { rule -> onProtectedChange { viewModel.deleteSite(rule) } },
                         onAddApp = viewModel::addApp,
-                        onToggleApp = viewModel::toggleApp,
+                        onToggleApp = { rule ->
+                            if (rule.enabled) onProtectedChange { viewModel.toggleApp(rule) }
+                            else viewModel.toggleApp(rule)
+                        },
                         onActivateAppHardBlock = { app, durationMins ->
                             viewModel.activateAppHardBlock(app, durationMins)
                         },
-                        onSetAppDailyLimit = viewModel::setAppDailyLimit,
-                        onToggleAppForceLock = viewModel::toggleAppForceLock,
-                        onDeleteApp = viewModel::deleteApp,
+                        onSetAppDailyLimit = { rule, minutes -> onProtectedChange { viewModel.setAppDailyLimit(rule, minutes) } },
+                        onToggleAppForceLock = { rule -> onProtectedChange { viewModel.toggleAppForceLock(rule) } },
+                        onDeleteApp = { rule -> onProtectedChange { viewModel.deleteApp(rule) } },
                         onAddKeyword = viewModel::addKeyword,
-                        onToggleKeyword = viewModel::toggleKeyword,
-                        onDeleteKeyword = viewModel::deleteKeyword,
-                        onToggleCategoryPack = viewModel::toggleCategoryPack,
+                        onToggleKeyword = { rule ->
+                            if (rule.enabled) onProtectedChange { viewModel.toggleKeyword(rule) }
+                            else viewModel.toggleKeyword(rule)
+                        },
+                        onDeleteKeyword = { rule -> onProtectedChange { viewModel.deleteKeyword(rule) } },
+                        onToggleCategoryPack = { domains, category, filters, enable ->
+                            if (enable) viewModel.toggleCategoryPack(domains, category, filters, true)
+                            else onProtectedChange { viewModel.toggleCategoryPack(domains, category, filters, false) }
+                        },
                         onActivateCategoryPackHardBlock = { domains, category, kws, durationMins ->
                             viewModel.activateCategoryPackHardBlock(domains, category, kws, durationMins)
                         },
-                        onTogglePackDomain = viewModel::togglePackDomain
+                        onTogglePackDomain = { domain, category -> onProtectedChange { viewModel.togglePackDomain(domain, category) } }
                     )
                     2 -> SchedulesTab(
-                        schedules = schedules,
+                        schedules = viewModel.schedules.collectAsStateWithLifecycle().value,
                         sites = sites,
                         scheduleOnlyMode = engineConfig.scheduleOnlyMode,
                         forceModeActive = forceModeActive || hardBlockAntiUninstallActive,
-                        onToggleScheduleOnlyMode = { viewModel.setScheduleOnlyMode(!engineConfig.scheduleOnlyMode) },
+                        onToggleScheduleOnlyMode = { onProtectedChange { viewModel.setScheduleOnlyMode(!engineConfig.scheduleOnlyMode) } },
                         onAddSchedule = viewModel::addCustomSchedule,
-                        onUpdateSchedule = viewModel::updateCustomSchedule,
-                        onToggleSchedule = viewModel::toggleSchedule,
-                        onDeleteSchedule = viewModel::deleteSchedule
+                        onUpdateSchedule = { rule -> onProtectedChange { viewModel.updateCustomSchedule(rule) } },
+                        onToggleSchedule = { rule -> onProtectedChange { viewModel.toggleSchedule(rule) } },
+                        onDeleteSchedule = { rule -> onProtectedChange { viewModel.deleteSchedule(rule) } }
                     )
                     else -> SettingsTab(
+                        notificationsGranted = notificationsGranted,
                         accessibilityGuardActive = accessibilityGuardActive,
                         usageAccessGranted = usageAccessGranted,
                         overlayGranted = overlayGranted,
                         deviceAdminActive = deviceAdminActive,
-                        batteryUnrestricted = batteryUnrestricted,
                         forceModeActive = forceModeActive,
                         hardBlockAntiUninstallActive = hardBlockAntiUninstallActive,
                         effectiveLockRemainingText = effectiveLockRemainingText,
                         biometricLockEnabled = biometricLockEnabled,
-                        forceModeFingerprintRequired = forceModeFingerprintRequired,
                         settingsFingerprintRequired = settingsFingerprintRequired,
                         lockOnBackground = lockOnBackground,
                         deviceCredentialFallback = deviceCredentialFallback,
                         engineConfig = engineConfig,
                         onToggleBiometricLock = onToggleBiometricLock,
-                        onToggleForceModeFingerprint = onToggleForceModeFingerprint,
                         onToggleSettingsFingerprint = onToggleSettingsFingerprint,
                         onToggleLockOnBackground = onToggleLockOnBackground,
                         onToggleDeviceFallback = onToggleDeviceFallback,
-                        onOpenForceMode = { showForceModeDialog = true },
-                        onReleaseDeviceAdmin = onReleaseDeviceAdmin,
-                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        onOpenAppInfoRestrictedSettings = onOpenAppInfoRestrictedSettings,
-                        onOpenOverlaySettings = onOpenOverlaySettings,
+                        onOpenHardMode = onHardMode,
                         onOpenPrivateDnsSettings = onOpenPrivateDnsSettings,
-                        onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                         onRequestDeviceAdmin = onRequestDeviceAdmin,
-                        onRequestIgnoreBattery = onRequestIgnoreBattery,
                         onToggleStartOnBoot = viewModel::setStartOnBoot,
-                        onToggleScheduleOnlyMode = viewModel::setScheduleOnlyMode,
+                        onToggleScheduleOnlyMode = { enabled -> onProtectedChange { viewModel.setScheduleOnlyMode(enabled) } },
                         onUpdateCustomBlockMessage = viewModel::setCustomBlockMessage,
                         onPreviewBlockScreen = {
                             val nowMs = System.currentTimeMillis()
@@ -565,32 +479,51 @@ fun SiteShieldApp(
                             val previewUntil = firstHardSite?.hardBlockUntilMs
                                 ?: firstHardApp?.hardBlockUntilMs
                                 ?: 0L
-                            onPreviewBlockScreen(previewHost, previewUntil)
+                            val kind = if (firstHardSite == null && firstHardApp != null)
+                                BlockedItemKind.APP else BlockedItemKind.WEBSITE
+                            onPreviewBlockScreen(previewHost, previewUntil, kind.wireValue)
                         },
                         onSetThemeMode = viewModel::setThemeMode,
                         onOpenSetupWizard = { showOnboardingWizard = true },
-                        onResetDailyUsage = viewModel::resetDailyUsageNow
+                        onClearHistory = { onProtectedChange(viewModel::clearLogs) },
+                        onResetDailyUsage = { onProtectedChange(viewModel::resetDailyUsageNow) }
                     )
                 }
             }
         }
     }
 
-    if (showForceModeDialog) {
-        ForceModeDialog(
-            forceModeActive = forceModeActive,
-            forceRemainingText = forceRemainingText.value,
-            initialNote = forceRecoveryNote,
-            onDismiss = { showForceModeDialog = false },
-            onActivate = { mins, note ->
-                onActivateForceMode(mins, note)
-                showForceModeDialog = false
-            },
-            onExtend = { extraMins ->
-                onExtendForceMode(extraMins)
-                showForceModeDialog = false
+}
+
+@Composable
+private fun SiteNavigation(selectedTab: Int, onSelect: (Int) -> Unit) {
+    val tabs = remember {
+        listOf("Shield" to LucideIcons.Shield, "Blocklist" to LucideIcons.Globe,
+            "Schedule" to LucideIcons.Clock, "Settings" to LucideIcons.Settings)
+    }
+    Surface(color = CardSurface) {
+        Column {
+            HorizontalDivider(color = Slate200)
+            Row(Modifier.fillMaxWidth().windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                .selectableGroup().height(IntrinsicSize.Min)) {
+                tabs.forEachIndexed { index, (label, icon) ->
+                    val selected = selectedTab == index
+                    val tint = if (selected) Teal700 else Slate500
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 55.dp)
+                            .selectable(selected, role = Role.Tab, onClick = { onSelect(index) })
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                    ) {
+                        Icon(icon, null, Modifier.size(18.dp), tint = tint)
+                        Text(label, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = .1.sp,
+                            textAlign = TextAlign.Center, color = tint,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
             }
-        )
+        }
     }
 }
 
@@ -610,7 +543,7 @@ private fun BlocklistTab(
     installedApps: StateFlow<List<InstalledAppInfo>?>,
     keywords: List<BlockedKeywordEntity>,
     forceModeActive: Boolean,
-    lastDeadlineMs: Long,
+    timedLocks: List<ActiveLock>,
     domainInput: String,
     onDomainInputChange: (String) -> Unit,
     onAddDomain: () -> Unit,
@@ -633,7 +566,7 @@ private fun BlocklistTab(
     onActivateCategoryPackHardBlock: (List<String>, String, List<String>, Int) -> Unit,
     onTogglePackDomain: (String, String) -> Unit
 ) {
-    val nowMs by clockUntil(lastDeadlineMs)
+    val nowMs by expiryClock(timedLocks)
     val colors = MaterialTheme.colorScheme
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     var siteSearch by rememberSaveable { mutableStateOf("") }
@@ -654,92 +587,56 @@ private fun BlocklistTab(
     val picker = subTab == 1 && showInstalledPicker
     androidx.activity.compose.BackHandler(picker) { showInstalledPicker = false }
 
-    val activeTotal = sites.count { it.enabled || it.hardBlockUntilMs > nowMs } +
-        apps.count { it.enabled || it.hardBlockUntilMs > nowMs } +
-        keywords.count { it.enabled }
-    val lockedTotal = sites.count { it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) } +
-        apps.count { it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) } +
-        keywords.count { forceModeActive && it.forceLocked }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(8.dp))
-
+    var showPaused by rememberSaveable(subTab) { mutableStateOf(false) }
+    val counts = listOf(
+        sites.count { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) },
+        apps.count { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) },
+        keywords.count { it.enabled || (forceModeActive && it.forceLocked) }
+    )
+    Column(Modifier.fillMaxSize()) {
         if (!picker) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Blocklist",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
-                        color = colors.onSurface
-                    )
-                    Text(
-                        text = buildString {
-                            append("$activeTotal active")
-                            if (lockedTotal > 0) append(" · $lockedTotal locked")
-                        },
-                        fontSize = 13.sp,
-                        color = if (lockedTotal > 0) colors.error else colors.onSurfaceVariant
-                    )
-                }
+            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Blocklist", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = (-.5).sp, color = colors.onSurface)
                 Button(
                     onClick = {
                         if (subTab == 1) { appSearch = ""; showInstalledPicker = true }
                         else { showCustomAppForm = false; adding = true }
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary
-                    )
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 36.dp)
                 ) {
-                    Icon(LucideIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(LucideIcons.Plus, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(
-                        listOf("Add site", "Add app", "Add filter")[subTab],
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("Add", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-
-            Spacer(Modifier.height(14.dp))
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedTabButton(
-                        selected = subTab == 0,
-                        label = "Sites",
-                        count = sites.count { it.enabled },
-                        icon = Icons.Outlined.Language,
-                        onClick = { subTab = 0; siteSearch = ""; showInstalledPicker = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SegmentedTabButton(
-                        selected = subTab == 1,
-                        label = "Apps",
-                        count = apps.count { it.enabled },
-                        icon = Icons.Outlined.Smartphone,
-                        onClick = { subTab = 1; siteSearch = ""; showInstalledPicker = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SegmentedTabButton(
-                        selected = subTab == 2,
-                        label = "Filters",
-                        count = keywords.count { it.enabled },
-                        icon = Icons.Outlined.Tag,
-                        onClick = { subTab = 2; siteSearch = ""; showInstalledPicker = false },
-                        modifier = Modifier.weight(1f)
-                    )
+            Spacer(Modifier.height(6.dp))
+            Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Row(Modifier.fillMaxWidth().selectableGroup().padding(4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    listOf("Sites" to LucideIcons.Globe, "Apps" to LucideIcons.Smartphone,
+                        "Filters" to LucideIcons.Hash).forEachIndexed { index, (title, icon) ->
+                        val selected = subTab == index
+                        val tint = if (selected) colors.primary else colors.onSurfaceVariant
+                        if (index > 0) VerticalDivider(Modifier.height(20.dp), color = colors.outlineVariant)
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) colors.primaryContainer else Color.Transparent)
+                            .selectable(selected, role = Role.Tab, onClick = {
+                                if (!selected) { subTab = index; siteSearch = "" }
+                            }).heightIn(min = 40.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                            Icon(icon, null, Modifier.size(16.dp), tint = tint)
+                            Text("$title ${counts[index]}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.sp, color = tint)
+                        }
+                    }
                 }
-                HorizontalDivider(color = colors.outlineVariant)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -766,153 +663,100 @@ private fun BlocklistTab(
         }
 
         val query = if (picker) appSearch else siteSearch
-        TextField(
+        androidx.compose.foundation.text.BasicTextField(
             value = query,
             onValueChange = { if (picker) appSearch = it else siteSearch = it },
-            modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = colors.surfaceVariant.copy(alpha = 0.55f),
-                unfocusedContainerColor = colors.surfaceVariant.copy(alpha = 0.45f),
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                disabledIndicatorColor = Color.Transparent
-            ),
-            placeholder = {
-                Text(
-                    if (picker) "Filter installed apps..."
-                    else "Filter ${listOf("sites", "apps", "filters")[subTab]}...",
-                    fontSize = 14.sp,
-                    color = colors.onSurfaceVariant
-                )
-            },
-            leadingIcon = {
-                Icon(LucideIcons.Search, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            },
-            trailingIcon = {
-                if (query.isNotBlank()) {
-                    IconButton(onClick = { if (picker) appSearch = "" else siteSearch = "" }) {
-                        Icon(LucideIcons.X, "Clear search", modifier = Modifier.size(18.dp))
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.primary),
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { input ->
+                Surface(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(LucideIcons.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.weight(1f)) {
+                            if (query.isEmpty()) Text(if (picker) "Search installed apps" else
+                                listOf("Search websites", "Search apps", "Search filters")[subTab],
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            input()
+                        }
+                        if (query.isNotEmpty()) IconButton(onClick = {
+                            if (picker) appSearch = "" else siteSearch = ""
+                        }, modifier = Modifier.size(40.dp)) {
+                            Icon(LucideIcons.X, "Clear search", Modifier.size(18.dp))
+                        }
                     }
                 }
             }
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(4.dp))
 
         val siteByDomain = remember(sites) { sites.associateBy { it.domain.lowercase() } }
         val installed = if (picker) installedApps.collectAsStateWithLifecycle().value else null
         val byPackage = remember(apps) { apps.associateBy { it.packageName } }
-        val visibleSites = remember(sites, query) { sites.filter { it.domain.contains(query.trim(), true) } }
-        val visibleApps = remember(apps, query) {
-            apps.filter { it.name.contains(query.trim(), true) || it.packageName.contains(query.trim(), true) }
+        val search = query.trim()
+        val visibleSites = remember(sites, search, subTab) {
+            when {
+                subTab != 0 -> emptyList()
+                search.isEmpty() -> sites
+                else -> sites.filter { it.domain.contains(search, true) }
+            }
         }
-        val visibleFilters = remember(keywords, query) { keywords.filter { it.keyword.contains(query.trim(), true) } }
+        val visibleApps = remember(apps, search, subTab, picker) {
+            when {
+                subTab != 1 || picker -> emptyList()
+                search.isEmpty() -> apps
+                else -> apps.filter { it.name.contains(search, true) || it.packageName.contains(search, true) }
+            }
+        }
+        val visibleFilters = remember(keywords, search, subTab) {
+            when {
+                subTab != 2 -> emptyList()
+                search.isEmpty() -> keywords
+                else -> keywords.filter { it.keyword.contains(search, true) }
+            }
+        }
+        val choices = remember(installed, search) {
+            if (search.isEmpty()) installed.orEmpty() else installed.orEmpty().filter {
+                it.name.contains(search, true) || it.packageName.contains(search, true)
+            }
+        }
 
-        key(subTab, picker) {
+        key(subTab, picker, query.isNotBlank()) {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 28.dp)
             ) {
                 if (subTab == 0) {
                     if (siteSearch.isBlank()) {
                         item("categories_section") {
-                            val activePacksCount = BUILT_IN_PACKS.count { pack ->
-                                pack.domains.isNotEmpty() && pack.domains.all { dom ->
-                                    val r = siteByDomain[dom.lowercase()]
-                                    r != null && (r.enabled || r.hardBlockUntilMs > nowMs)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("PROTECTION PACKS", Modifier.weight(1f), fontSize = 11.sp,
+                                    letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
+                                TextButton(onClick = { showCategories = !showCategories },
+                                    contentPadding = PaddingValues(0.dp)) {
+                                    Text(if (showCategories) "Show less" else "See all", fontSize = 13.sp)
                                 }
                             }
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { showCategories = !showCategories }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            LucideIcons.LayoutGrid,
-                                            contentDescription = null,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            "Protection packs",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            if (activePacksCount > 0) "$activePacksCount of ${BUILT_IN_PACKS.size} on"
-                                            else "${BUILT_IN_PACKS.size} packs",
-                                            fontSize = 12.sp,
-                                            color = if (activePacksCount > 0) colors.primary else colors.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Icon(
-                                            if (showCategories) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
-                                            contentDescription = if (showCategories) "Hide packs" else "Show packs",
-                                            tint = colors.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    if (showCategories) {
-                                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
-                                        BUILT_IN_PACKS.forEachIndexed { idx, pack ->
-                                            val rules = remember(pack, siteByDomain) {
-                                                pack.domains.mapNotNull { siteByDomain[it.lowercase()] }
-                                            }
-                                            val enabledCount = rules.count { it.enabled || it.hardBlockUntilMs > nowMs }
-                                            val allEnabled = enabledCount == pack.domains.size
-                                            val lockedUntil = if (rules.size == pack.domains.size)
-                                                rules.minOfOrNull { it.hardBlockUntilMs } ?: 0L else 0L
-                                            val locked = lockedUntil > nowMs
-                                            CategoryPackRow(
-                                                pack = pack,
-                                                enabledCount = enabledCount,
-                                                allEnabled = allEnabled,
-                                                locked = locked,
-                                                lockedRemainingMs = (lockedUntil - nowMs).coerceAtLeast(0L),
-                                                forceModeBlocked = forceModeActive && allEnabled,
-                                                onOpenDetails = { infoPack = pack },
-                                                onTogglePack = {
-                                                    onToggleCategoryPack(pack.domains, pack.category, pack.keywords, it)
-                                                },
-                                                onHardBlockClick = {
-                                                    if (locked) {
-                                                        lockedNotice = "Hard Block active" to
-                                                            "${pack.name} is locked for ${formatDurationMs(lockedUntil - nowMs)}."
-                                                    } else {
-                                                        hardBlockTarget = HardBlockTargetUi(
-                                                            false, pack.name, "${pack.domains.size} domains", pack = pack
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                            if (idx < BUILT_IN_PACKS.lastIndex) {
-                                                HorizontalDivider(
-                                                    color = colors.surfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                                )
-                                            }
-                                        }
+                            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                                Column {
+                                    val packs = if (showCategories) BUILT_IN_PACKS else BUILT_IN_PACKS.take(3)
+                                    packs.forEachIndexed { index, pack ->
+                                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp),
+                                            color = colors.outlineVariant)
+                                        val rules = pack.domains.mapNotNull { siteByDomain[it.lowercase()] }
+                                        val enabled = rules.count { it.enabled || it.hardBlockUntilMs > nowMs }
+                                        val locked = rules.count { it.hardBlockUntilMs > nowMs } == pack.domains.size
+                                        CategoryPackRow(pack, enabled, locked) { infoPack = pack }
                                     }
                                 }
                             }
                         }
                     }
 
-                    val activeSites = visibleSites.filter { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
-                    val pausedSites = visibleSites.filter { !(it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked)) }
+                    val (activeSites, pausedSites) = visibleSites.partition { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
 
                     if (activeSites.isNotEmpty()) {
                         blocklistSectionItems(
@@ -929,10 +773,15 @@ private fun BlocklistTab(
                             )
                         }
                     }
-                    if (pausedSites.isNotEmpty()) {
+                    if (pausedSites.isNotEmpty() && query.isBlank()) {
+                        item("paused_toggle") {
+                            PausedToggle(pausedSites.size, showPaused) { showPaused = !showPaused }
+                        }
+                    }
+                    if (pausedSites.isNotEmpty() && (showPaused || query.isNotBlank())) {
                         blocklistSectionItems(
                             sectionKey = "paused_sites",
-                            title = "PAUSED · ${pausedSites.size}",
+                            title = if (query.isBlank()) "" else "PAUSED · ${pausedSites.size}",
                             items = pausedSites,
                             itemKey = { "site-${it.id}" }
                         ) { site ->
@@ -945,9 +794,6 @@ private fun BlocklistTab(
                         }
                     }
                 } else if (picker) {
-                    val choices = installed.orEmpty().filter {
-                        it.name.contains(query.trim(), true) || it.packageName.contains(query.trim(), true)
-                    }
                     if (installed == null) {
                         item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     } else if (choices.isEmpty()) {
@@ -981,8 +827,7 @@ private fun BlocklistTab(
                         }
                     }
                 } else if (subTab == 1) {
-                    val activeApps = visibleApps.filter { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
-                    val pausedApps = visibleApps.filter { !(it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked)) }
+                    val (activeApps, pausedApps) = visibleApps.partition { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
                     if (activeApps.isNotEmpty()) {
                         blocklistSectionItems(
                             sectionKey = "active_apps",
@@ -998,10 +843,15 @@ private fun BlocklistTab(
                             )
                         }
                     }
-                    if (pausedApps.isNotEmpty()) {
+                    if (pausedApps.isNotEmpty() && query.isBlank()) {
+                        item("paused_toggle") {
+                            PausedToggle(pausedApps.size, showPaused) { showPaused = !showPaused }
+                        }
+                    }
+                    if (pausedApps.isNotEmpty() && (showPaused || query.isNotBlank())) {
                         blocklistSectionItems(
                             sectionKey = "paused_apps",
-                            title = "PAUSED · ${pausedApps.size}",
+                            title = if (query.isBlank()) "" else "PAUSED · ${pausedApps.size}",
                             items = pausedApps,
                             itemKey = { "app-${it.id}" }
                         ) { app ->
@@ -1014,8 +864,7 @@ private fun BlocklistTab(
                         }
                     }
                 } else {
-                    val activeFilters = visibleFilters.filter { it.enabled || (forceModeActive && it.forceLocked) }
-                    val pausedFilters = visibleFilters.filter { !(it.enabled || (forceModeActive && it.forceLocked)) }
+                    val (activeFilters, pausedFilters) = visibleFilters.partition { it.enabled || (forceModeActive && it.forceLocked) }
                     if (activeFilters.isNotEmpty()) {
                         blocklistSectionItems(
                             sectionKey = "active_filters",
@@ -1031,10 +880,15 @@ private fun BlocklistTab(
                             )
                         }
                     }
-                    if (pausedFilters.isNotEmpty()) {
+                    if (pausedFilters.isNotEmpty() && query.isBlank()) {
+                        item("paused_toggle") {
+                            PausedToggle(pausedFilters.size, showPaused) { showPaused = !showPaused }
+                        }
+                    }
+                    if (pausedFilters.isNotEmpty() && (showPaused || query.isNotBlank())) {
                         blocklistSectionItems(
                             sectionKey = "paused_filters",
-                            title = "PAUSED · ${pausedFilters.size}",
+                            title = if (query.isBlank()) "" else "PAUSED · ${pausedFilters.size}",
                             items = pausedFilters,
                             itemKey = { "kw-${it.id}" }
                         ) { kw ->
@@ -1142,8 +996,8 @@ private fun BlocklistTab(
         val hardSites = pack.domains.mapNotNull { dom -> siteByDomain[dom.lowercase()] }
             .filter { it.hardBlockUntilMs > nowMs }
         val isPackHardLocked = hardSites.size == pack.domains.size && pack.domains.isNotEmpty()
-        val packHardRemainingMs = if (isPackHardLocked) {
-            (hardSites.minOf { it.hardBlockUntilMs } - nowMs).coerceAtLeast(0L)
+        val packUntil = if (isPackHardLocked) {
+            hardSites.minOf { it.hardBlockUntilMs }
         } else 0L
         val isAllBlocked = enabledCount == pack.domains.size
         val filteredDomains = pack.domains.filter { dom ->
@@ -1178,7 +1032,7 @@ private fun BlocklistTab(
                         )
                         Text(
                             text = if (isPackHardLocked) {
-                                "Hard · ${formatDurationMs(packHardRemainingMs)}"
+                                "Hard · ${focusCountdown(packUntil - clockUntil(packUntil).value)}"
                             } else {
                                 "$enabledCount/${pack.domains.size} on"
                             },
@@ -1699,120 +1553,47 @@ AlertDialog(
 }
 
 @Composable
-private fun SegmentedTabButton(
-    selected: Boolean,
-    label: String,
-    count: Int,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
+private fun PausedToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .clickable { onClick() }
-            .padding(top = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(bottom = 10.dp)
-        ) {
-            Text(
-                text = label,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) colors.onSurface else colors.onSurfaceVariant,
-                maxLines = 1
-            )
-            if (count > 0) {
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = count.toString(),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    color = if (selected) colors.primary else colors.onSurfaceVariant
-                )
-            }
+    Surface(onClick = onToggle, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+        shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Paused", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(" · $count", Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 14.sp)
+            Icon(if (expanded) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
+                if (expanded) "Collapse" else "Expand", Modifier.size(18.dp), tint = colors.primary)
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(if (selected) colors.primary else Color.Transparent)
-        )
     }
 }
 
 @Composable
-private fun CategoryPackRow(
-    pack: BuiltInCategoryPack,
-    enabledCount: Int,
-    allEnabled: Boolean,
-    locked: Boolean,
-    lockedRemainingMs: Long,
-    forceModeBlocked: Boolean,
-    onOpenDetails: () -> Unit,
-    onTogglePack: (Boolean) -> Unit,
-    onHardBlockClick: () -> Unit
-) {
+private fun CategoryPackRow(pack: BuiltInCategoryPack, enabled: Int, locked: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenDetails() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        locked -> colors.error
-                        allEnabled -> colors.primary
-                        enabledCount > 0 -> colors.primary.copy(alpha = 0.45f)
-                        else -> colors.outlineVariant
-                    }
-                )
-        )
+    val icon = when (pack.id) {
+        "adult" -> LucideIcons.Shield
+        "gambling" -> Icons.Outlined.Casino
+        "social" -> Icons.Outlined.People
+        "gaming" -> Icons.Outlined.SportsEsports
+        "shopping" -> Icons.Outlined.ShoppingBag
+        "short_video" -> Icons.Outlined.Slideshow
+        else -> Icons.Outlined.PlayCircle
+    }
+    val status = when {
+        locked -> "Locked"
+        enabled == 0 -> "Off"
+        enabled == pack.domains.size -> "On"
+        else -> "$enabled of ${pack.domains.size}"
+    }
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 48.dp)
+        .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(20.dp), tint = colors.primary)
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                pack.name,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = if (locked) "Locked · ${formatDurationMs(lockedRemainingMs)}"
-                else "$enabledCount of ${pack.domains.size} sites",
-                fontSize = 12.sp,
-                color = if (locked) colors.error else colors.onSurfaceVariant
-            )
-        }
-        IconButton(
-            onClick = onHardBlockClick,
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                if (locked) LucideIcons.Lock else LucideIcons.LockOpen,
-                contentDescription = "Hard block ${pack.name}",
-                tint = if (locked) colors.error else colors.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Switch(
-            checked = allEnabled,
-            enabled = !locked && !forceModeBlocked,
-            onCheckedChange = onTogglePack
-        )
+        Text(pack.name, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(status, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = if (enabled == 0) colors.onSurfaceVariant else colors.primary)
+        Spacer(Modifier.width(5.dp))
+        Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.primary)
     }
 }
 
@@ -1823,7 +1604,7 @@ private fun <T> androidx.compose.foundation.lazy.LazyListScope.blocklistSectionI
     itemKey: (T) -> Any,
     rowContent: @Composable (T) -> Unit
 ) {
-    item(key = "${sectionKey}_header") {
+    if (title.isNotEmpty()) item(key = "${sectionKey}_header") {
         val colors = MaterialTheme.colorScheme
         Text(
             text = title,
@@ -1831,10 +1612,10 @@ private fun <T> androidx.compose.foundation.lazy.LazyListScope.blocklistSectionI
             letterSpacing = 0.8.sp,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp)
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 6.dp)
         )
     }
-    itemsIndexed(items, key = { _, item -> itemKey(item) }) { index, item ->
+    itemsIndexed(items, key = { _, item -> itemKey(item) }, contentType = { _, _ -> "rule" }) { index, item ->
         val colors = MaterialTheme.colorScheme
         val isFirst = index == 0
         val isLast = index == items.lastIndex
@@ -1847,8 +1628,9 @@ private fun <T> androidx.compose.foundation.lazy.LazyListScope.blocklistSectionI
         Surface(
             shape = shape,
             color = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().clip(shape).background(colors.outlineVariant)
+                .padding(start = 1.dp, end = 1.dp, top = if (isFirst) 1.dp else 0.dp,
+                    bottom = if (isLast) 1.dp else 0.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 rowContent(item)
@@ -2128,351 +1910,283 @@ private fun SchedulesTab(
         showForm = true
     }
 
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(vertical = 12.dp)
-    ) {
+    if (!showForm) {
+        ScheduleList(schedules, scheduleOnlyMode, forceModeActive, onToggleScheduleOnlyMode,
+            ::openNew, ::openEdit, onToggleSchedule)
+        return
+    }
+
+    androidx.activity.compose.BackHandler { showForm = false }
+    val validTimes = scheduleMinute(startInput) != null && scheduleMinute(endInput) != null
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this schedule?") },
+            text = { Text(editingRule?.name.orEmpty()) },
+            confirmButton = {
+                TextButton(enabled = !forceModeActive, onClick = {
+                    editingRule?.let(onDeleteSchedule)
+                    showForm = false
+                }) { Text("Delete", color = Red600) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
+    LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
-            if (!showForm) {
-                Button(
-                    onClick = { openNew() },
-                    colors = ButtonDefaults.buttonColors(containerColor = TealSolid, contentColor = Color.White),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                ) {
-                    Icon(LucideIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New schedule", fontWeight = FontWeight.SemiBold)
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = CardSurface,
-                    border = BorderStroke(1.dp, Teal300),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (editingRule != null) "Edit Custom Schedule" else "New Custom Schedule",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Slate900
-                            )
-                            IconButton(onClick = { showForm = false }, modifier = Modifier.size(28.dp)) {
-                                Icon(LucideIcons.X, contentDescription = "Close", tint = Slate500)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CardSurface,
+                border = BorderStroke(1.dp, Teal300),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (editingRule != null) "Edit Custom Schedule" else "New Custom Schedule",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = Slate900
+                        )
+                        IconButton(onClick = { showForm = false }, modifier = Modifier.size(28.dp)) {
+                            Icon(LucideIcons.X, contentDescription = "Close", tint = Slate500)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Schedule Name") },
+                        placeholder = { Text("e.g. Study Session, Sleep Guard") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Quick Time Presets
+                    val presets = listOf(
+                        Triple("Morning", "08:00", "12:00"),
+                        Triple("Work", "09:00", "17:30"),
+                        Triple("Evening", "19:00", "22:00"),
+                        Triple("Night", "22:30", "07:00")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        presets.forEach { (label, s, e) ->
+                            val active = startInput == s && endInput == e
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (active) Teal50 else Slate50,
+                                border = BorderStroke(1.dp, if (active) Teal700 else Slate200),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        startInput = s
+                                        endInput = e
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) Teal700 else Slate600,
+                                    modifier = Modifier.padding(vertical = 8.dp).wrapContentWidth(Alignment.CenterHorizontally)
+                                )
                             }
                         }
+                    }
 
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = nameInput,
-                            onValueChange = { nameInput = it },
-                            label = { Text("Schedule Name") },
-                            placeholder = { Text("e.g. Study Session, Sleep Guard") },
+                            value = startInput,
+                            onValueChange = { startInput = it },
+                            label = { Text("Start") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.weight(1f)
                         )
+                        OutlinedTextField(
+                            value = endInput,
+                            onValueChange = { endInput = it },
+                            label = { Text("End") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
-                        // Quick Time Presets
-                        val presets = listOf(
-                            Triple("Morning", "08:00", "12:00"),
-                            Triple("Work", "09:00", "17:30"),
-                            Triple("Evening", "19:00", "22:00"),
-                            Triple("Night", "22:30", "07:00")
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            presets.forEach { (label, s, e) ->
-                                val active = startInput == s && endInput == e
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (active) Teal50 else Slate50,
-                                    border = BorderStroke(1.dp, if (active) Teal700 else Slate200),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
-                                            startInput = s
-                                            endInput = e
-                                        }
-                                ) {
+                    if (!validTimes) {
+                        Text("Enter times in 24-hour format, for example 09:00.", color = Red600, fontSize = 12.sp)
+                    }
+                    // Visual 7-Day Picker
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Repeat Days", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Slate600)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Daily", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(0, 1, 2, 3, 4, 5, 6) })
+                            Text("Weekdays", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(1, 2, 3, 4, 5) })
+                            Text("Weekends", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(0, 6) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        DAY_LABELS.forEachIndexed { idx, dayLabel ->
+                            val picked = idx in selectedDays
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (picked) TealSolid else Slate50,
+                                border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clickable {
+                                        selectedDays = if (picked) selectedDays - idx else selectedDays + idx
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = label,
+                                        text = dayLabel,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (active) Teal700 else Slate600,
-                                        modifier = Modifier.padding(vertical = 8.dp).wrapContentWidth(Alignment.CenterHorizontally)
+                                        color = if (picked) Color.White else Slate600
                                     )
                                 }
                             }
                         }
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = startInput,
-                                onValueChange = { startInput = it },
-                                label = { Text("Start") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = endInput,
-                                onValueChange = { endInput = it },
-                                label = { Text("End") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        // Visual 7-Day Picker
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Repeat Days", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Slate600)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Daily", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(0, 1, 2, 3, 4, 5, 6) })
-                                Text("Weekdays", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(1, 2, 3, 4, 5) })
-                                Text("Weekends", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700, modifier = Modifier.clickable { selectedDays = setOf(0, 6) })
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            DAY_LABELS.forEachIndexed { idx, dayLabel ->
-                                val picked = idx in selectedDays
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (picked) TealSolid else Slate50,
-                                    border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clickable {
-                                            selectedDays = if (picked) selectedDays - idx else selectedDays + idx
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = dayLabel,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (picked) Color.White else Slate600
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Target Scope Selector
-                        Text("Websites to Block in This Period", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Slate600)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("All Sites", "Categories", "Pick Sites").forEachIndexed { idx, text ->
-                                val picked = scopeMode == idx
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (picked) TealSolid else Slate50,
-                                    border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clickable { scopeMode = idx }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (picked) Color.White else Slate700)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (scopeMode == 1) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SCHEDULE_CATEGORIES.chunked(3).forEach { rowCats ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                        rowCats.forEach { cat ->
-                                            val picked = cat in selectedCategories
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (picked) TealSolid else Slate50,
-                                                border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clickable {
-                                                        selectedCategories = if (picked) selectedCategories - cat else selectedCategories + cat
-                                                    }
-                                            ) {
-                                                Text(
-                                                    text = cat,
-                                                    fontSize = 11.sp,
-                                                    color = if (picked) Color.White else Slate700,
-                                                    modifier = Modifier.padding(vertical = 6.dp).wrapContentWidth(Alignment.CenterHorizontally)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (scopeMode == 2) {
-                            Column(
+                    // Target Scope Selector
+                    Text("Websites to Block in This Period", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Slate600)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf("All Sites", "Categories", "Pick Sites").forEachIndexed { idx, text ->
+                            val picked = scopeMode == idx
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (picked) TealSolid else Slate50,
+                                border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Slate50)
-                                    .padding(8.dp)
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clickable { scopeMode = idx }
                             ) {
-                                sites.take(8).forEach { site ->
-                                    val domainKey = site.domain.lowercase()
-                                    val checked = domainKey in selectedDomains
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selectedDomains = if (checked) selectedDomains - domainKey else selectedDomains + domainKey
-                                            }
-                                    ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = {
-                                                selectedDomains = if (checked) selectedDomains - domainKey else selectedDomains + domainKey
-                                            }
-                                        )
-                                        Text(site.domain, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                                    }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (picked) Color.White else Slate700)
                                 }
                             }
                         }
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { showForm = false }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                                Text("Cancel")
-                            }
-                            Button(
-                                onClick = {
-                                    if (nameInput.isNotBlank() && selectedDays.isNotEmpty()) {
-                                        val daysCsv = selectedDays.sorted().joinToString(",")
-                                        val catsCsv = if (scopeMode == 1) selectedCategories.joinToString(",") else ""
-                                        val domsCsv = if (scopeMode == 2) selectedDomains.joinToString(",") else ""
-                                        val existing = editingRule
-                                        if (existing != null) {
-                                            onUpdateSchedule(
-                                                existing.copy(
-                                                    name = nameInput.trim(),
-                                                    startTime = startInput.trim(),
-                                                    endTime = endInput.trim(),
-                                                    daysCsv = daysCsv,
-                                                    categoriesCsv = catsCsv,
-                                                    customDomainsCsv = domsCsv
-                                                )
+                    if (scopeMode == 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SCHEDULE_CATEGORIES.chunked(3).forEach { rowCats ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    rowCats.forEach { cat ->
+                                        val picked = cat in selectedCategories
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (picked) TealSolid else Slate50,
+                                            border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    selectedCategories = if (picked) selectedCategories - cat else selectedCategories + cat
+                                                }
+                                        ) {
+                                            Text(
+                                                text = cat,
+                                                fontSize = 11.sp,
+                                                color = if (picked) Color.White else Slate700,
+                                                modifier = Modifier.padding(vertical = 6.dp).wrapContentWidth(Alignment.CenterHorizontally)
                                             )
-                                        } else {
-                                            onAddSchedule(nameInput.trim(), startInput.trim(), endInput.trim(), daysCsv, catsCsv, domsCsv)
                                         }
-                                        showForm = false
                                     }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = TealSolid, contentColor = Color.White),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(if (editingRule != null) "Save Changes" else "Save Schedule")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Schedule-Only Mode Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CardSurface,
-                border = BorderStroke(1.dp, Slate200),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Block only during schedules", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Slate900)
-                        Text(
-                            text = if (scheduleOnlyMode) "Websites are allowed outside active time windows." else "Listed websites stay blocked 24/7.",
-                            fontSize = 11.sp,
-                            color = Slate500
-                        )
-                    }
-                    Switch(
-                        checked = scheduleOnlyMode,
-                        onCheckedChange = { if (!forceModeActive) onToggleScheduleOnlyMode() }
-                    )
-                }
-            }
-        }
-
-        items(schedules, key = { it.id }) { rule ->
-            val activeNow = isRuleActiveNow(rule)
-            val daysText = rule.daysCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.mapNotNull { DAY_LABELS.getOrNull(it) }.joinToString(", ")
-            val scopeText = when {
-                rule.customDomainsCsv.isNotBlank() -> rule.customDomainsCsv
-                rule.categoriesCsv.isNotBlank() -> rule.categoriesCsv
-                else -> "All websites"
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CardSurface,
-                border = BorderStroke(1.dp, Slate200)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(rule.name, modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Slate900)
-                                if (activeNow) {
-                                    Text("Active now", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Teal700)
                                 }
                             }
-                            Text("${rule.startTime} – ${rule.endTime}", fontSize = 15.sp, color = Slate600)
-                        }
-                        Switch(
-                            checked = rule.enabled,
-                            onCheckedChange = { if (!(forceModeActive && rule.enabled)) onToggleSchedule(rule) }
-                        )
-                    }
-                    HorizontalDivider(color = Slate100, modifier = Modifier.padding(vertical = 8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "$daysText\n${scopeText.replace(",", ", ")}",
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = Slate600,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row {
-                            IconButton(onClick = { if (!forceModeActive) openEdit(rule) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Edit", tint = Slate500, modifier = Modifier.size(17.dp))
-                            }
-                            IconButton(onClick = { if (!forceModeActive) onDeleteSchedule(rule) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = Slate500, modifier = Modifier.size(17.dp))
-                            }
                         }
                     }
+
+                    if (scopeMode == 2) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Slate50)
+                                .padding(8.dp)
+                        ) {
+                            sites.take(8).forEach { site ->
+                                val domainKey = site.domain.lowercase()
+                                val checked = domainKey in selectedDomains
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedDomains = if (checked) selectedDomains - domainKey else selectedDomains + domainKey
+                                        }
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            selectedDomains = if (checked) selectedDomains - domainKey else selectedDomains + domainKey
+                                        }
+                                    )
+                                    Text(site.domain, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showForm = false }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            enabled = validTimes && nameInput.isNotBlank() && selectedDays.isNotEmpty() &&
+                                (editingRule == null || !forceModeActive) &&
+                                (scopeMode != 1 || selectedCategories.isNotEmpty()) &&
+                                (scopeMode != 2 || selectedDomains.isNotEmpty()),
+                            onClick = {
+                                if (nameInput.isNotBlank() && selectedDays.isNotEmpty()) {
+                                    val daysCsv = selectedDays.sorted().joinToString(",")
+                                    val catsCsv = if (scopeMode == 1) selectedCategories.joinToString(",") else ""
+                                    val domsCsv = if (scopeMode == 2) selectedDomains.joinToString(",") else ""
+                                    val existing = editingRule
+                                    if (existing != null) {
+                                        onUpdateSchedule(
+                                            existing.copy(
+                                                name = nameInput.trim(),
+                                                startTime = startInput.trim(),
+                                                endTime = endInput.trim(),
+                                                daysCsv = daysCsv,
+                                                categoriesCsv = catsCsv,
+                                                customDomainsCsv = domsCsv
+                                            )
+                                        )
+                                    } else {
+                                        onAddSchedule(nameInput.trim(), startInput.trim(), endInput.trim(), daysCsv, catsCsv, domsCsv)
+                                    }
+                                    showForm = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TealSolid, contentColor = Color.White),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(if (editingRule != null) "Save Changes" else "Save Schedule")
+                        }
+                    }
+                }
+            }
+            if (editingRule != null) {
+                TextButton(onClick = { confirmDelete = true }, enabled = !forceModeActive,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text("Delete schedule", color = Red600)
                 }
             }
         }
@@ -2481,69 +2195,50 @@ private fun SchedulesTab(
 
 @Composable
 private fun SettingsTab(
+    notificationsGranted: Boolean,
     accessibilityGuardActive: Boolean,
     usageAccessGranted: Boolean,
     overlayGranted: Boolean,
     deviceAdminActive: Boolean,
-    batteryUnrestricted: Boolean,
     forceModeActive: Boolean,
     hardBlockAntiUninstallActive: Boolean,
     effectiveLockRemainingText: State<String>,
     biometricLockEnabled: Boolean,
-    forceModeFingerprintRequired: Boolean,
     settingsFingerprintRequired: Boolean,
     lockOnBackground: Boolean,
     deviceCredentialFallback: Boolean,
     engineConfig: EngineConfigSnapshot,
     onToggleBiometricLock: (Boolean) -> Unit,
-    onToggleForceModeFingerprint: (Boolean) -> Unit,
     onToggleSettingsFingerprint: (Boolean) -> Unit,
     onToggleLockOnBackground: (Boolean) -> Unit,
     onToggleDeviceFallback: (Boolean) -> Unit,
-    onOpenForceMode: () -> Unit,
-    onReleaseDeviceAdmin: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onOpenAppInfoRestrictedSettings: () -> Unit,
-    onOpenOverlaySettings: () -> Unit,
+    onOpenHardMode: () -> Unit,
     onOpenPrivateDnsSettings: () -> Unit,
-    onOpenUsageAccessSettings: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
-    onRequestIgnoreBattery: () -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
     onToggleScheduleOnlyMode: (Boolean) -> Unit,
     onUpdateCustomBlockMessage: (String) -> Unit,
     onPreviewBlockScreen: () -> Unit,
     onSetThemeMode: (String) -> Unit,
     onOpenSetupWizard: () -> Unit,
+    onClearHistory: () -> Unit,
     onResetDailyUsage: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    var confirmClearHistory by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
-    var showRestrictedGuide by remember { mutableStateOf(false) }
+    var expandedGeneralItem by rememberSaveable { mutableStateOf<String?>(null) }
+    var fingerprintExpanded by rememberSaveable { mutableStateOf(false) }
     var customMessageDraft by remember(engineConfig.customBlockMessage) {
         mutableStateOf(engineConfig.customBlockMessage)
     }
     var messageSavedTick by remember { mutableStateOf(false) }
     val anyUninstallLockActive = forceModeActive || hardBlockAntiUninstallActive
-    val readyCount = listOf(usageAccessGranted, overlayGranted, accessibilityGuardActive).count { it }
-
-    if (showRestrictedGuide) {
-        RestrictedSettingsGuideDialog(
-            onDismiss = { showRestrictedGuide = false },
-            onOpenAccessibility = {
-                showRestrictedGuide = false
-                onOpenAccessibilitySettings()
-            },
-            onOpenAppInfo = {
-                showRestrictedGuide = false
-                onOpenAppInfoRestrictedSettings()
-            }
-        )
-    }
+    val readyCount = listOf(usageAccessGranted, overlayGranted, accessibilityGuardActive, notificationsGranted).count { it }
 
     LazyColumn(
-        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item("settings_header") {
             Row(
@@ -2553,13 +2248,13 @@ private fun SettingsTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Settings",
-                        fontSize = 24.sp,
+                        fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.5).sp,
                         color = colors.onSurface
                     )
                     Text(
-                        text = "$readyCount of 3 permissions ready" +
+                        text = "$readyCount of 4 permissions ready" +
                             if (anyUninstallLockActive) " · Lock active" else "",
                         fontSize = 13.sp,
                         color = if (anyUninstallLockActive) colors.error else colors.onSurfaceVariant
@@ -2575,88 +2270,67 @@ private fun SettingsTab(
             }
         }
 
-        item("permissions_header") {
-            Text(
-                text = "PERMISSIONS · $readyCount/3",
-                fontSize = 11.sp,
-                letterSpacing = 0.8.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
-        items(3, key = { "permission-$it" }) { step ->
-            if (step == 2) {
-                Text(
-                    text = "OPTIONAL",
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-                )
-            }
-            PermissionGroup(
-                step, usageAccessGranted, overlayGranted, accessibilityGuardActive,
-                batteryUnrestricted, deviceAdminActive, onOpenUsageAccessSettings, onOpenOverlaySettings,
-                onOpenAccessibilitySettings, onRequestIgnoreBattery,
-                onGuide = { showRestrictedGuide = true }
-            )
-        }
-
-        // Appearance & Block Screen
         item("appearance_section") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "APPEARANCE & BLOCK SCREEN",
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
+                    text = "General",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(LucideIcons.Moon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Theme", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.onSurface)
-                                    Text("Follow system or choose Light / Dark", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                                }
+                        SettingsActionRow(
+                            icon = LucideIcons.Moon,
+                            title = "Theme",
+                            subtitle = when (engineConfig.themeMode) {
+                                "light" -> "Light"
+                                "dark" -> "Dark"
+                                else -> "System"
+                            },
+                            onClick = {
+                                expandedGeneralItem = if (expandedGeneralItem == "theme") null else "theme"
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.surfaceVariant.copy(alpha = 0.65f))
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        )
+                        if (expandedGeneralItem == "theme") {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (mode, label) ->
-                                    val picked = engineConfig.themeMode == mode
-                                    Surface(
-                                        shape = RoundedCornerShape(9.dp),
-                                        color = if (picked) colors.surface else Color.Transparent,
-                                        shadowElevation = if (picked) 1.dp else 0.dp,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { onSetThemeMode(mode) }
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (picked) colors.primary else colors.onSurfaceVariant,
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.surfaceVariant.copy(alpha = 0.65f))
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (mode, label) ->
+                                        val picked = engineConfig.themeMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (picked) colors.surface else Color.Transparent,
+                                            shadowElevation = if (picked) 1.dp else 0.dp,
                                             modifier = Modifier
-                                                .padding(vertical = 8.dp)
-                                                .wrapContentWidth(Alignment.CenterHorizontally)
-                                        )
+                                                .weight(1f)
+                                                .clickable { onSetThemeMode(mode) }
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (picked) colors.primary else colors.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .padding(vertical = 8.dp)
+                                                    .wrapContentWidth(Alignment.CenterHorizontally)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2664,85 +2338,139 @@ private fun SettingsTab(
 
                         HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
 
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        SettingsActionRow(
+                            icon = LucideIcons.MessageSquare,
+                            title = "Block screen message",
+                            subtitle = "Customize the message shown while blocked",
+                            onClick = {
+                                expandedGeneralItem = if (expandedGeneralItem == "message") null else "message"
+                            }
+                        )
+                        if (expandedGeneralItem == "message") {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Icon(LucideIcons.MessageSquare, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                    Text("Block screen message", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.onSurface)
-                                }
-                                TextButton(
-                                    onClick = {
-                                        onUpdateCustomBlockMessage(customMessageDraft)
-                                        onPreviewBlockScreen()
+                                TextField(
+                                    value = customMessageDraft,
+                                    onValueChange = {
+                                        customMessageDraft = it.take(140)
+                                        messageSavedTick = false
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    placeholder = {
+                                        Text(
+                                            "Stay focused. Your future self will thank you.",
+                                            fontSize = 13.sp,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                    },
+                                    maxLines = 2,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = colors.surfaceVariant.copy(alpha = 0.55f),
+                                        unfocusedContainerColor = colors.surfaceVariant.copy(alpha = 0.45f),
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(LucideIcons.Eye, contentDescription = null, tint = colors.primary, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Preview", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                                    OutlinedButton(
+                                        onClick = {
+                                            onUpdateCustomBlockMessage(customMessageDraft)
+                                            onPreviewBlockScreen()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Preview", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            onUpdateCustomBlockMessage(customMessageDraft)
+                                            messageSavedTick = true
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.primary,
+                                            contentColor = colors.onPrimary
+                                        )
+                                    ) {
+                                        Text(
+                                            if (messageSavedTick) "Saved" else "Save",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
-                            TextField(
-                                value = customMessageDraft,
-                                onValueChange = {
-                                    customMessageDraft = it.take(140)
-                                    messageSavedTick = false
-                                },
-                                placeholder = {
-                                    Text(
-                                        "Stay focused. Your future self will thank you.",
-                                        fontSize = 13.sp,
-                                        color = colors.onSurfaceVariant
-                                    )
-                                },
-                                maxLines = 2,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = colors.surfaceVariant.copy(alpha = 0.55f),
-                                    unfocusedContainerColor = colors.surfaceVariant.copy(alpha = 0.45f),
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                        }
+
+                        HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !anyUninstallLockActive || engineConfig.startOnBoot) {
+                                    onToggleStartOnBoot(!engineConfig.startOnBoot)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(LucideIcons.RotateCcw, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(21.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                "Start after reboot",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f)
                             )
-                            Button(
-                                onClick = {
-                                    onUpdateCustomBlockMessage(customMessageDraft)
-                                    messageSavedTick = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    if (messageSavedTick) "Saved to block screen" else "Save message",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Switch(
+                                checked = engineConfig.startOnBoot,
+                                enabled = !anyUninstallLockActive || engineConfig.startOnBoot,
+                                onCheckedChange = {
+                                    if (!(anyUninstallLockActive && !it)) onToggleStartOnBoot(it)
+                                }
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Security & Locks
+        item("protection_header") {
+            Text(
+                text = "Protection",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+        item("permissions_card") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SettingsActionRow(
+                    icon = LucideIcons.Shield,
+                    title = "Permissions",
+                    subtitle = "Setup · $readyCount of 4 ready",
+                    onClick = onOpenSetupWizard
+                )
+            }
+        }
+
         item("security_section") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "SECURITY & LOCKS",
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
@@ -2795,78 +2523,62 @@ private fun SettingsTab(
                                     ) {
                                         Text("Restore uninstall protection", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     }
-                                } else if (forceModeActive) {
-                                    OutlinedButton(
-                                        onClick = onOpenForceMode,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Extend Hard Mode timer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    }
                                 }
                             }
 
                             HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         }
 
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            ) {
-                                Icon(LucideIcons.Fingerprint, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                Text("Fingerprint security", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.onSurface)
+                        SettingsActionRow(
+                            icon = LucideIcons.Fingerprint,
+                            title = "Fingerprint security",
+                            subtitle = if (biometricLockEnabled) "On" else "Off",
+                            onClick = { fingerprintExpanded = !fingerprintExpanded }
+                        )
+                        if (fingerprintExpanded) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                SettingsToggleRow(
+                                    "Always Lock on App Open",
+                                    "Require fingerprint/PIN every time you enter SiteShield (off = verify only on changes)",
+                                    biometricLockEnabled,
+                                    onToggleBiometricLock
+                                )
+                                HorizontalDivider(color = colors.surfaceVariant)
+                                SettingsToggleRow("Protection Rules Guard", "Verify before pausing protection, editing rules or clearing history", settingsFingerprintRequired, onToggleSettingsFingerprint)
+                                HorizontalDivider(color = colors.surfaceVariant)
+                                SettingsToggleRow("Auto-Lock on Background", "Re-lock immediately when leaving SiteShield", lockOnBackground, onToggleLockOnBackground)
+                                HorizontalDivider(color = colors.surfaceVariant)
+                                SettingsToggleRow("Device PIN Fallback", "Allow Android screen PIN if sensor fails", deviceCredentialFallback, onToggleDeviceFallback)
                             }
-                            Spacer(Modifier.height(4.dp))
-                            SettingsToggleRow(
-                                "Always Lock on App Open",
-                                "Require fingerprint/PIN every time you enter SiteShield (off = verify only on changes)",
-                                biometricLockEnabled,
-                                onToggleBiometricLock
-                            )
-                            HorizontalDivider(color = colors.surfaceVariant)
-                            SettingsToggleRow("Force Mode Guard", "Require fingerprint to start or extend Force Mode", forceModeFingerprintRequired, onToggleForceModeFingerprint)
-                            HorizontalDivider(color = colors.surfaceVariant)
-                            SettingsToggleRow("Protection Rules Guard", "Require fingerprint to pause Guard or delete rules", settingsFingerprintRequired, onToggleSettingsFingerprint)
-                            HorizontalDivider(color = colors.surfaceVariant)
-                            SettingsToggleRow("Auto-Lock on Background", "Re-lock immediately when leaving SiteShield", lockOnBackground, onToggleLockOnBackground)
-                            HorizontalDivider(color = colors.surfaceVariant)
-                            SettingsToggleRow("Device PIN Fallback", "Allow Android screen PIN if sensor fails", deviceCredentialFallback, onToggleDeviceFallback)
                         }
+                        HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
+                        SettingsActionRow(
+                            icon = LucideIcons.Lock,
+                            title = "Hard Mode",
+                            subtitle = if (anyUninstallLockActive) effectiveLockRemainingText.value else "Off",
+                            onClick = onOpenHardMode
+                        )
                     }
                 }
             }
         }
 
-        // Engine & System
         item("engine_section") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "ENGINE & SYSTEM",
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
+                    text = "Privacy & data",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            SettingsToggleRow("Auto-Start After Reboot", "Restore App & Force Guard automatically on boot", engineConfig.startOnBoot) {
-                                if (!(anyUninstallLockActive && !it)) onToggleStartOnBoot(it)
-                            }
-                            HorizontalDivider(color = colors.surfaceVariant)
-                            SettingsToggleRow("Block Only During Schedules", "Allow listed websites outside active schedules", engineConfig.scheduleOnlyMode) {
-                                if (!(anyUninstallLockActive && it)) onToggleScheduleOnlyMode(it)
-                            }
-                        }
-                        HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SettingsActionRow(
                             icon = LucideIcons.Globe,
                             title = "Private DNS settings",
@@ -2875,24 +2587,71 @@ private fun SettingsTab(
                         )
                         HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SettingsActionRow(
-                            icon = LucideIcons.RotateCcw,
-                            title = "Reset today's allowance",
-                            subtitle = "Auto-resets at 00:00 daily",
-                            onClick = { if (!forceModeActive) onResetDailyUsage() }
+                            icon = LucideIcons.Shield,
+                            title = "Local privacy",
+                            subtitle = "Your data stays on this device",
+                            onClick = { showPrivacyDialog = true }
                         )
                         HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         SettingsActionRow(
-                            icon = LucideIcons.Shield,
-                            title = "Local-only privacy",
-                            subtitle = "100% on-device · zero data leaves your phone",
-                            onClick = { showPrivacyDialog = true }
+                            icon = LucideIcons.Clock,
+                            title = "Clear block history",
+                            subtitle = "Entries older than 30 days are cleared daily",
+                            onClick = { confirmClearHistory = true }
                         )
                     }
                 }
             }
+
+        }
+
+        item("more_settings_section") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "More settings",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsToggleRow(
+                        "Block Only During Schedules",
+                        "Allow listed websites outside active schedules",
+                        engineConfig.scheduleOnlyMode
+                    ) {
+                        if (!(anyUninstallLockActive && it)) onToggleScheduleOnlyMode(it)
+                        }
+                    HorizontalDivider(color = colors.surfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                    SettingsActionRow(
+                        icon = LucideIcons.RotateCcw,
+                        title = "Reset today's allowance",
+                        subtitle = "Auto-resets at 00:00 daily",
+                        onClick = { if (!forceModeActive) onResetDailyUsage() }
+                    )
+                    }
+            }
+        }
         }
     }
 
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            title = { Text("Clear block history?") },
+            text = { Text("This permanently removes all block history and resets today’s blocked count. Your rules and timers stay in place.") },
+            confirmButton = {
+                TextButton(onClick = { confirmClearHistory = false; onClearHistory() }) { Text("Clear history") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") } }
+        )
+    }
     if (showPrivacyDialog) {
     AlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
@@ -2926,161 +2685,17 @@ private fun SettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(21.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
             Text(subtitle, fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
-        Icon(LucideIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Icon(LucideIcons.ChevronRight, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
     }
-}
-
-@Composable
-private fun ForceModeDialog(
-    forceModeActive: Boolean,
-    forceRemainingText: String,
-    initialNote: String,
-    onDismiss: () -> Unit,
-    onActivate: (Long, String) -> Unit,
-    onExtend: (Long) -> Unit
-) {
-    val durations = listOf(60L to "1 Hour", 360L to "6 Hours", 1440L to "24 Hours", 4320L to "3 Days", 10080L to "7 Days", 43200L to "30 Days")
-    var selectedMinutes by remember { mutableLongStateOf(1440L) }
-    var noteInput by remember { mutableStateOf(initialNote) }
-
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    fun checkNotifications(): Boolean =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        } else true
-
-    var notificationsGranted by remember { mutableStateOf(checkNotifications()) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                notificationsGranted = checkNotifications()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardSurface,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = if (forceModeActive) "Extend Force Mode" else "Activate Force Mode",
-                fontWeight = FontWeight.Bold,
-                color = Slate900
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = if (forceModeActive) {
-                        "Time remaining · $forceRemainingText. Extending is capped at 30 days max from now; you will be reminded 2 days before expiry."
-                    } else {
-                        "Approve Device admin to start (max 30 days). You will receive a notification 2 days before expiry if you want to extend."
-                    },
-                    fontSize = 12.sp,
-                    color = Slate600
-                )
-                if (!notificationsGranted) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Amber50,
-                        border = BorderStroke(1.dp, Amber200),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Notifications are off — enable them to get the 2-day expiry reminder.",
-                                fontSize = 11.sp,
-                                color = Amber700,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = {
-                                    val intent = android.content.Intent(
-                                        android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
-                                    ).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    context.startActivity(intent)
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Text("Enable", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    durations.chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            row.forEach { (mins, label) ->
-                                val picked = selectedMinutes == mins
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (picked) TealSolid else Slate50,
-                                    border = BorderStroke(1.dp, if (picked) TealSolid else Slate200),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selectedMinutes = mins }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (picked) Color.White else Slate700,
-                                        modifier = Modifier.padding(vertical = 8.dp).wrapContentWidth(Alignment.CenterHorizontally)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!forceModeActive) {
-                    OutlinedTextField(
-                        value = noteInput,
-                        onValueChange = { noteInput = it },
-                        label = { Text("Recovery Intention") },
-                        singleLine = false,
-                        maxLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (forceModeActive) onExtend(selectedMinutes)
-                    else onActivate(selectedMinutes, noteInput)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = RedSolid, contentColor = Color.White)
-            ) {
-                Text(if (forceModeActive) "Extend Lock" else "Enable protection")
-            }
-        }
-    )
 }
 
 @Composable
@@ -3247,41 +2862,24 @@ private fun SettingsToggleRow(title: String, subtitle: String, checked: Boolean,
     }
 }
 
-private fun isRuleActiveNow(rule: ScheduleRuleEntity): Boolean {
-    if (!rule.enabled) return false
-    val cal = Calendar.getInstance()
-    val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK) - 1
-    val activeDays = rule.daysCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
-    if (dayOfWeek !in activeDays) return false
-
-    fun toMins(hhmm: String): Int {
-        val parts = hhmm.split(":")
-        val h = parts.getOrNull(0)?.toIntOrNull() ?: 0
-        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        return h * 60 + m
-    }
-    val nowM = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-    val startM = toMins(rule.startTime)
-    val endM = toMins(rule.endTime)
-    return if (startM <= endM) nowM in startM..endM else (nowM >= startM || nowM <= endM)
-}
-
 @Composable
 private fun OnboardingWizardScreen(
     usageAccessGranted: Boolean,
     overlayGranted: Boolean,
     accessibilityGuardActive: Boolean,
+    notificationsGranted: Boolean,
     batteryUnrestricted: Boolean,
-    deviceAdminActive: Boolean,
     onOpenUsageAccess: () -> Unit,
     onOpenOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenAppInfo: () -> Unit,
+    onOpenNotifications: () -> Unit,
     onRequestBattery: () -> Unit,
     canExit: Boolean,
     onFinish: () -> Unit
 ) {
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    val colors = MaterialTheme.colorScheme
+    var step by rememberSaveable { mutableIntStateOf(if (canExit) 4 else 0) }
     var showRestrictedGuide by remember { mutableStateOf(false) }
 
     if (showRestrictedGuide) {
@@ -3299,59 +2897,106 @@ private fun OnboardingWizardScreen(
     }
 
     androidx.activity.compose.BackHandler(enabled = step > 0 || canExit) {
-        if (step > 0) step-- else onFinish()
+        if (canExit) onFinish() else step--
     }
-    val titles = listOf("Block apps", "Block websites", "Extra options")
-    val descriptions = listOf(
-        "SiteShield needs two permissions to block apps. Both work alongside your VPN.",
-        "Turn on SiteShield Browser Guard in Android Accessibility to check website addresses and block matching rules.",
-        "These permissions are optional. You can change them later in Settings."
-    )
-    Surface(modifier = Modifier.fillMaxSize(), color = CanvasBg) {
-        Column(Modifier.safeDrawingPadding().padding(horizontal = 20.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.ic_siteshield_logo), null, Modifier.size(32.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("SiteShield", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton(onClick = onFinish) { Text(if (canExit) "Close" else "Skip") }
+
+    OnboardingPages(step, onNext = { if (step < 4) step++ else onFinish() }, onSkip = onFinish) {
+        val ready = listOf(usageAccessGranted, overlayGranted, accessibilityGuardActive, notificationsGranted).count { it }
+        if (canExit && ready < 4) {
+            Text("Tap Allow beside a missing permission. In Android settings, select SiteShield and turn on access. Return here to check its status.",
+                color = colors.onSurfaceVariant, fontSize = 14.sp)
+        }
+        Text("$ready of 4 ready", fontWeight = FontWeight.Bold)
+        LinearProgressIndicator(progress = { ready / 4f },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape))
+        OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = colors.background)) {
+            OnboardingPermissionRow(LucideIcons.Clock, "Usage access", if (canExit && !usageAccessGranted) "Turn on Permit usage access" else "Detect blocked apps", usageAccessGranted, onOpenUsageAccess)
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+            OnboardingPermissionRow(LucideIcons.Layers, "Display over apps", if (canExit && !overlayGranted) "Allow display over other apps" else "Show the block screen", overlayGranted, onOpenOverlay)
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+            OnboardingPermissionRow(LucideIcons.Globe, "Browser Guard", if (canExit && !accessibilityGuardActive) "Accessibility → Installed apps → SiteShield" else "Block sites and keywords",
+                accessibilityGuardActive, onOpenAccessibility,
+                if (!accessibilityGuardActive) "Restricted settings help →" else null, { showRestrictedGuide = true })
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+            OnboardingPermissionRow(LucideIcons.Bell, "Notifications", "Get expiry reminders", notificationsGranted, onOpenNotifications)
+        }
+        Text("OPTIONAL", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.onSurfaceVariant)
+        OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = colors.background)) {
+            OnboardingPermissionRow(LucideIcons.Battery, "Unrestricted battery", "Keep protection running", batteryUnrestricted, onRequestBattery)
+        }
+    }
+}
+
+@Composable
+private fun OnboardingPermissionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onGrant: () -> Unit,
+    helperLabel: String? = null,
+    onHelperClick: (() -> Unit)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colors.primary.copy(alpha = 0.12f),
+            modifier = Modifier.size(36.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(17.dp)
+                )
             }
-            key(step) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    ScenicHeader(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(start = 20.dp, top = 26.dp, end = 74.dp, bottom = 26.dp)) {
-                            Text("STEP ${step + 1} OF 3", color = Color(0xFFBAE7DB), fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text(titles[step], fontWeight = FontWeight.Bold, fontSize = 26.sp,
-                                lineHeight = 32.sp, color = Color.White)
-                            Spacer(Modifier.height(18.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                repeat(3) { index ->
-                                    Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape)
-                                        .background(if (index <= step) Teal300 else Color.White.copy(alpha = .26f)))
-                                }
-                            }
-                        }
-                    }
-                    Text(descriptions[step], fontSize = 16.sp, lineHeight = 23.sp, color = Slate700)
-                    PermissionGroup(step, usageAccessGranted, overlayGranted, accessibilityGuardActive,
-                        batteryUnrestricted, deviceAdminActive, onOpenUsageAccess, onOpenOverlay, onOpenAccessibility,
-                        onRequestBattery, onGuide = { showRestrictedGuide = true })
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+            Text(subtitle, fontSize = 12.sp, color = colors.onSurfaceVariant, lineHeight = 16.sp)
+            if (helperLabel != null && onHelperClick != null) {
+                Text(
+                    helperLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clickable { onHelperClick() }
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        if (granted) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.primaryContainer.copy(alpha = 0.7f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(LucideIcons.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                    Text("Ready", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.onPrimaryContainer)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (step > 0) {
-                    OutlinedButton(onClick = { step-- }, shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.heightIn(min = 54.dp)) { Text("Back") }
-                }
-                Button(onClick = { if (step < 2) step++ else onFinish() },
-                    shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f).heightIn(min = 54.dp)) {
-                    Text(if (step == 2) "Finish" else "Continue", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, modifier = Modifier.size(18.dp))
-                }
+        } else {
+            FilledTonalButton(
+                onClick = onGrant,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.primary.copy(alpha = 0.12f), contentColor = colors.primary)
+            ) {
+                Text("Allow", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -3450,12 +3095,9 @@ private fun RuleRow(
     hardBlockUntilMs: Long, protected: Boolean, toggle: () -> Unit, edit: () -> Unit, remove: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
-    val nowMs by if (hardBlockUntilMs > System.currentTimeMillis()) {
-        clockUntil(hardBlockUntilMs)
-    } else {
-        remember { mutableLongStateOf(0L) }
-    }
-    val remaining = (hardBlockUntilMs - nowMs).coerceAtLeast(0L)
+    val remaining = if (hardBlockUntilMs > System.currentTimeMillis()) {
+        (hardBlockUntilMs - clockUntil(hardBlockUntilMs).value).coerceAtLeast(0L)
+    } else 0L
     val locked = remaining > 0 || protected
     val active = checked || locked
     val action by rememberUpdatedState(remove)
@@ -3482,9 +3124,9 @@ private fun RuleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (locked) Red50.copy(alpha = 0.65f) else colors.surface)
+                .background(colors.surface)
                 .clickable(enabled = !locked, onClick = edit)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (pkg != null) {
@@ -3500,18 +3142,7 @@ private fun RuleRow(
                     color = if (active) colors.primary else colors.onSurfaceVariant
                 )
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                locked -> colors.error
-                                active -> colors.primary
-                                else -> colors.outlineVariant
-                            }
-                        )
-                )
+                WebsiteIcon(label)
             }
             Column(
                 modifier = Modifier
@@ -3529,14 +3160,14 @@ private fun RuleRow(
                 )
                 Text(
                     when {
-                        remaining > 0 -> "Hard locked · " + formatDurationMs(remaining)
+                        remaining > 0 -> "Hard locked · " + focusCountdown(remaining)
                         protected -> "Locked by Hard Mode"
                         limit > 0 -> "$category · $used/$limit min"
                         else -> category
                     },
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    color = if (locked) colors.error else colors.onSurfaceVariant,
+                    color = colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -3557,7 +3188,7 @@ private fun RuleRow(
                 Icon(
                     LucideIcons.Lock,
                     contentDescription = "Locked",
-                    tint = colors.error,
+                    tint = colors.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             } else {
@@ -3588,9 +3219,46 @@ private fun RuleIcon(label: String, pkg: String?) {
     }
     val colors = listOf(0xFF15685F, 0xFF465494, 0xFF90472C, 0xFF773E74, 0xFF276285)
     val bitmap = icon
-    if (bitmap != null) Image(bitmap, null, Modifier.size(40.dp))
-    else Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+    if (bitmap != null) Image(bitmap, null, Modifier.size(28.dp))
+    else Box(Modifier.size(28.dp).clip(RoundedCornerShape(12.dp))
         .background(Color(colors[Math.floorMod(label.hashCode(), colors.size)])), Alignment.Center) {
-        Text(label.removePrefix("www.").take(1).uppercase(), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+        Text(label.removePrefix("www.").take(1).uppercase(), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+    }
+}
+
+// Keep the blocklist private. Known sites use local marks, others use their initial.
+@Composable
+private fun WebsiteIcon(domain: String) {
+    val host = domain.lowercase().removePrefix("www.")
+    Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+        when (host) {
+            "youtube.com", "youtu.be" -> Box(
+                Modifier.size(24.dp, 17.dp).background(Color(0xFFFF0000), RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Outlined.PlayArrow, null, Modifier.size(15.dp), tint = Color.White) }
+            "x.com", "twitter.com" -> Box(
+                Modifier.size(24.dp).background(Color.Black, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) { Text("𝕏", fontSize = 17.sp, lineHeight = 20.sp, color = Color.White) }
+            "reddit.com" -> androidx.compose.foundation.Canvas(
+                Modifier.size(25.dp).background(Color(0xFFFF4500), CircleShape)
+            ) {
+                val u = size.width / 24
+                fun point(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * u, y * u)
+                drawLine(Color.White, point(12f, 10f), point(14f, 5f), u)
+                drawLine(Color.White, point(14f, 5f), point(18f, 6f), u)
+                drawCircle(Color.White, 1.5f * u, point(18f, 6f))
+                drawCircle(Color.White, 2f * u, point(5f, 12f))
+                drawCircle(Color.White, 2f * u, point(19f, 12f))
+                drawOval(Color.White, point(4f, 9f), androidx.compose.ui.geometry.Size(16*u, 10*u))
+                val orange = Color(0xFFFF4500)
+                drawCircle(orange, 1.25f*u, point(9f, 13f))
+                drawCircle(orange, 1.25f*u, point(15f, 13f))
+                drawArc(orange, 20f, 140f, false, point(9f, 14f),
+                    androidx.compose.ui.geometry.Size(6*u, 3*u),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(u))
+            }
+            else -> RuleIcon(host, null)
+        }
     }
 }
