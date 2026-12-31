@@ -23,8 +23,10 @@ class BootReceiver : BroadcastReceiver() {
         }
         if (!EnginePrefs.isStartOnBoot(context) && !ForceModePrefs.isAnyLockActive(context)) return
 
-        // Start 100% VPN-Free App & Force Guard whenever Usage Access is granted
-        if (UsageTracker.hasUsageAccessPermission(context)) {
+        // Start foreground App Guard only if Usage Access is granted and Browser Guard (Accessibility) isn't already active
+        if (UsageTracker.hasUsageAccessPermission(context) &&
+            !UsageTracker.isAccessibilityGuardEnabled(context)
+        ) {
             val guardIntent = Intent(context, UsageGuardService::class.java).apply {
                 action = UsageGuardService.ACTION_START
             }

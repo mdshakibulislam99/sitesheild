@@ -6,11 +6,14 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.siteshield.blocker.data.AppDatabase
+import com.siteshield.blocker.accessibility.BrowserAccessibilityService
+import com.siteshield.blocker.admin.ShieldDeviceAdminReceiver
 import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockerRepository
 import com.siteshield.blocker.data.ForceModePrefs
 import com.siteshield.blocker.ui.BlockedOverlayActivity
 import com.siteshield.blocker.ui.OverlayBlockerWindow
+import com.siteshield.blocker.usage.UsageGuardService
 import com.siteshield.blocker.usage.VpnCoexistenceHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +48,7 @@ class BrowserAccessibilityService : AccessibilityService() {
     private var activeLimitedHost: String? = null
     private var activeLimitedLastTickMs: Long = 0L
     private var activeLimitedAccumulatedMs: Long = 0L
+    private var lastAdminSyncElapsedMs: Long = 0L
 
     private val browserUrlBarIds = mapOf(
         "com.android.chrome" to listOf("com.android.chrome:id/url_bar"),
@@ -91,12 +95,20 @@ class BrowserAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (UsageGuardService.isRunning.value) {
+            startService(Intent(this, UsageGuardService::class.java).setAction(UsageGuardService.ACTION_STOP))
+        }
         if (::repository.isInitialized) return
         repository = BlockerRepository(AppDatabase.getInstance(applicationContext))
         enabledApps = repository.enabledApps(scope)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val elapsedNow = SystemClock.elapsedRealtime()
+        if (elapsedNow - lastAdminSyncElapsedMs >= 30_000L) {
+            lastAdminSyncElapsedMs = elapsedNow
+            ShieldDeviceAdminReceiver.syncAutoReleaseIfUnlocked(applicationContext)
+        }
         val eventPkg = event?.packageName?.toString()
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg ?: return

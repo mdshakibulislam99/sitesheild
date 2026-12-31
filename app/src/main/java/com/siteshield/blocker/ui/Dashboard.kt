@@ -72,8 +72,8 @@ internal fun ShieldDashboardTab(
     onNavigateTab: (Int) -> Unit
 ) {
     val locked = forceModeActive || hardBlockAntiUninstallActive
-    val needsOverlay = usageGuardRunning && !overlayGranted
-    val appReady = usageGuardRunning && overlayGranted
+    val needsOverlay = (usageGuardRunning || accessibilityGuardActive) && !overlayGranted
+    val appReady = (usageGuardRunning || accessibilityGuardActive) && overlayGranted
     val colors = MaterialTheme.colorScheme
     val card = RoundedCornerShape(20.dp)
     LazyColumn(
@@ -113,15 +113,25 @@ internal fun ShieldDashboardTab(
                     }
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                         DashboardRow(Icons.Outlined.Smartphone, "App blocker",
-                            if (needsOverlay) "Allow display over other apps" else "$activeAppsCount apps selected",
+                            when {
+                                needsOverlay -> "Allow display over other apps"
+                                accessibilityGuardActive -> "$activeAppsCount apps selected · Silent mode"
+                                else -> "$activeAppsCount apps selected"
+                            },
                             onClick = if (needsOverlay) onOpenOverlaySettings else null,
-                            modifier = if (needsOverlay) Modifier else Modifier.toggleable(
-                                value = usageGuardRunning, enabled = !locked || !usageGuardRunning,
-                                role = Role.Switch, onValueChange = onToggleUsageGuard
-                            )
+                            modifier = when {
+                                needsOverlay -> Modifier
+                                accessibilityGuardActive -> Modifier
+                                else -> Modifier.toggleable(
+                                    value = usageGuardRunning, enabled = !locked || !usageGuardRunning,
+                                    role = Role.Switch, onValueChange = onToggleUsageGuard
+                                )
+                            }
                         ) {
                             if (needsOverlay) {
                                 Icon(Icons.Outlined.ChevronRight, null)
+                            } else if (accessibilityGuardActive) {
+                                Text("On", color = colors.primary, fontWeight = FontWeight.SemiBold)
                             } else {
                                 Switch(checked = usageGuardRunning, onCheckedChange = null,
                                     enabled = !locked || !usageGuardRunning)

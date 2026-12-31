@@ -26,7 +26,7 @@ object DefaultSeedData {
         BlockedSiteEntity(
             domain = "youtube.com",
             category = "Video",
-            enabled = true,
+            enabled = false,
             includeSubdomains = true,
             forceLocked = true,
             hardBlockUntilMs = 0L,
@@ -36,7 +36,7 @@ object DefaultSeedData {
         BlockedSiteEntity(
             domain = "tiktok.com",
             category = "Short Video",
-            enabled = true,
+            enabled = false,
             includeSubdomains = true,
             forceLocked = true,
             hardBlockUntilMs = 0L,
@@ -46,7 +46,7 @@ object DefaultSeedData {
         BlockedSiteEntity(
             domain = "instagram.com",
             category = "Social",
-            enabled = true,
+            enabled = false,
             includeSubdomains = true,
             forceLocked = true,
             hardBlockUntilMs = 0L,
@@ -56,7 +56,7 @@ object DefaultSeedData {
         BlockedSiteEntity(
             domain = "reddit.com",
             category = "News",
-            enabled = true,
+            enabled = false,
             includeSubdomains = true,
             forceLocked = false,
             hardBlockUntilMs = 0L,
@@ -66,7 +66,7 @@ object DefaultSeedData {
         BlockedSiteEntity(
             domain = "x.com",
             category = "Social",
-            enabled = true,
+            enabled = false,
             includeSubdomains = true,
             forceLocked = false,
             hardBlockUntilMs = 0L,
@@ -90,7 +90,7 @@ object DefaultSeedData {
             name = "Instagram",
             packageName = "com.instagram.android",
             category = "Social",
-            enabled = true,
+            enabled = false,
             forceLocked = true,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
@@ -100,7 +100,7 @@ object DefaultSeedData {
             name = "TikTok",
             packageName = "com.zhiliaoapp.musically",
             category = "Short Video",
-            enabled = true,
+            enabled = false,
             forceLocked = true,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
@@ -110,7 +110,7 @@ object DefaultSeedData {
             name = "YouTube",
             packageName = "com.google.android.youtube",
             category = "Video",
-            enabled = true,
+            enabled = false,
             forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 15,
@@ -120,7 +120,7 @@ object DefaultSeedData {
             name = "X (Twitter)",
             packageName = "com.twitter.android",
             category = "Social",
-            enabled = true,
+            enabled = false,
             forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
@@ -171,22 +171,22 @@ object DefaultSeedData {
     val initialKeywords: List<BlockedKeywordEntity> = listOf(
         BlockedKeywordEntity(
             keyword = "shorts",
-            enabled = true,
+            enabled = false,
             forceLocked = true
         ),
         BlockedKeywordEntity(
             keyword = "reels",
-            enabled = true,
+            enabled = false,
             forceLocked = true
         ),
         BlockedKeywordEntity(
             keyword = "betting",
-            enabled = true,
+            enabled = false,
             forceLocked = false
         ),
         BlockedKeywordEntity(
             keyword = "casino",
-            enabled = true,
+            enabled = false,
             forceLocked = false
         )
     )
@@ -194,7 +194,7 @@ object DefaultSeedData {
     val initialSchedules: List<ScheduleRuleEntity> = listOf(
         ScheduleRuleEntity(
             name = "Deep Work Hours",
-            enabled = true,
+            enabled = false,
             daysCsv = "1,2,3,4,5",
             startTime = "09:00",
             endTime = "17:30",
@@ -203,7 +203,7 @@ object DefaultSeedData {
         ),
         ScheduleRuleEntity(
             name = "Night Wind-Down",
-            enabled = true,
+            enabled = false,
             daysCsv = "0,1,2,3,4,5,6",
             startTime = "22:30",
             endTime = "07:00",

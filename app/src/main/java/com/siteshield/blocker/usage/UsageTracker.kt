@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import android.text.TextUtils
+import com.siteshield.blocker.accessibility.BrowserAccessibilityService
 import java.util.Calendar
 
 object UsageTracker {
@@ -30,6 +32,22 @@ object UsageTracker {
             )
         }
         return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    fun isAccessibilityGuardEnabled(context: Context): Boolean {
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val expectedComponent = "${context.packageName}/${BrowserAccessibilityService::class.java.name}"
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        while (splitter.hasNext()) {
+            if (splitter.next().equals(expectedComponent, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
     }
 
     fun isBatteryUnrestricted(context: Context): Boolean {

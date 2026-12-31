@@ -51,7 +51,8 @@ class UsageGuardService : Service() {
     companion object {
         const val ACTION_START = "com.siteshield.blocker.START_USAGE_GUARD"
         const val ACTION_STOP = "com.siteshield.blocker.STOP_USAGE_GUARD"
-        private const val CHANNEL_ID = "siteshield_usage_guard_channel"
+        private const val OLD_CHANNEL_ID = "siteshield_usage_guard_channel"
+        private const val CHANNEL_ID = "siteshield_usage_guard_silent"
         private const val NOTIFICATION_ID = 1002
 
         private val _isRunning = MutableStateFlow(false)
@@ -84,13 +85,19 @@ class UsageGuardService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                if (ForceModePrefs.isAnyLockActive(applicationContext)) {
+                if (ForceModePrefs.isAnyLockActive(applicationContext) &&
+                    !UsageTracker.isAccessibilityGuardEnabled(applicationContext)
+                ) {
                     return START_STICKY
                 }
                 stopGuard()
                 return START_NOT_STICKY
             }
             else -> {
+                if (UsageTracker.isAccessibilityGuardEnabled(applicationContext)) {
+                    stopGuard()
+                    return START_NOT_STICKY
+                }
                 startGuard()
                 return START_STICKY
             }
@@ -99,7 +106,9 @@ class UsageGuardService : Service() {
 
     private fun startGuard() {
         if (_isRunning.value) return
-        if (!UsageTracker.hasUsageAccessPermission(this)) {
+        if (!UsageTracker.hasUsageAccessPermission(this) ||
+            UsageTracker.isAccessibilityGuardEnabled(this)
+        ) {
             stopSelf()
             return
         }
@@ -242,14 +251,18 @@ class UsageGuardService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.deleteNotificationChannel(OLD_CHANNEL_ID)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "SiteShield App & Force Guard",
-                NotificationManager.IMPORTANCE_LOW
+                "Background App Guard",
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Blocks listed apps and guards Force Mode without using VPN"
+                description = "Required by Android while App Blocker runs in the background"
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            manager.createNotificationChannel(channel)
         }
     }
 
@@ -262,9 +275,12 @@ class UsageGuardService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("SiteShield Protection Active")
-            .setContentText("App & Force Guard running (VPN-free)")
+            .setContentText("Background guard running")
             .setSmallIcon(R.drawable.ic_stat_siteshield)
             .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentIntent(openIntent)
             .build()
     }

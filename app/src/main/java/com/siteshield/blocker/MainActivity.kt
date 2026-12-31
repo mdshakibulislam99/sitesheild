@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.TextUtils
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import com.siteshield.blocker.admin.AdminReleaseWorker
@@ -27,7 +26,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.siteshield.blocker.accessibility.BrowserAccessibilityService
 import com.siteshield.blocker.admin.ShieldDeviceAdminReceiver
 import com.siteshield.blocker.data.ForceModePrefs
 import com.siteshield.blocker.security.BiometricAuthManager
@@ -452,23 +450,18 @@ class MainActivity : FragmentActivity() {
         return released
     }
 
-    private fun isBrowserGuardEnabled(): Boolean {
-        val enabledServices = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        val expectedComponent = "$packageName/${BrowserAccessibilityService::class.java.name}"
-        val splitter = TextUtils.SimpleStringSplitter(':')
-        splitter.setString(enabledServices)
-        while (splitter.hasNext()) {
-            if (splitter.next().equals(expectedComponent, ignoreCase = true)) {
-                return true
-            }
-        }
-        return false
-    }
+    private fun isBrowserGuardEnabled(): Boolean = UsageTracker.isAccessibilityGuardEnabled(this)
 
     private fun launchUsageGuardService(start: Boolean) {
+        if (start && isBrowserGuardEnabled()) {
+            if (UsageGuardService.isRunning.value) {
+                startService(Intent(this, UsageGuardService::class.java).apply {
+                    action = UsageGuardService.ACTION_STOP
+                })
+            }
+            return
+        }
+        if (!start && !UsageGuardService.isRunning.value) return
         val intent = Intent(this, UsageGuardService::class.java).apply {
             action = if (start) UsageGuardService.ACTION_START else UsageGuardService.ACTION_STOP
         }
