@@ -28,9 +28,9 @@ object DefaultSeedData {
             category = "Video",
             enabled = false,
             includeSubdomains = true,
-            forceLocked = true,
+            forceLocked = false,
             hardBlockUntilMs = 0L,
-            dailyLimitMinutes = 15,
+            dailyLimitMinutes = 0,
             usedMinutesToday = 0
         ),
         BlockedSiteEntity(
@@ -38,7 +38,7 @@ object DefaultSeedData {
             category = "Short Video",
             enabled = false,
             includeSubdomains = true,
-            forceLocked = true,
+            forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
             usedMinutesToday = 0
@@ -48,7 +48,7 @@ object DefaultSeedData {
             category = "Social",
             enabled = false,
             includeSubdomains = true,
-            forceLocked = true,
+            forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
             usedMinutesToday = 0
@@ -60,7 +60,7 @@ object DefaultSeedData {
             includeSubdomains = true,
             forceLocked = false,
             hardBlockUntilMs = 0L,
-            dailyLimitMinutes = 20,
+            dailyLimitMinutes = 0,
             usedMinutesToday = 0
         ),
         BlockedSiteEntity(
@@ -91,7 +91,7 @@ object DefaultSeedData {
             packageName = "com.instagram.android",
             category = "Social",
             enabled = false,
-            forceLocked = true,
+            forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
             usedMinutesToday = 0
@@ -101,7 +101,7 @@ object DefaultSeedData {
             packageName = "com.zhiliaoapp.musically",
             category = "Short Video",
             enabled = false,
-            forceLocked = true,
+            forceLocked = false,
             hardBlockUntilMs = 0L,
             dailyLimitMinutes = 0,
             usedMinutesToday = 0
@@ -113,7 +113,7 @@ object DefaultSeedData {
             enabled = false,
             forceLocked = false,
             hardBlockUntilMs = 0L,
-            dailyLimitMinutes = 15,
+            dailyLimitMinutes = 0,
             usedMinutesToday = 0
         ),
         BlockedAppEntity(
@@ -133,7 +133,7 @@ object DefaultSeedData {
             enabled = false,
             forceLocked = false,
             hardBlockUntilMs = 0L,
-            dailyLimitMinutes = 15,
+            dailyLimitMinutes = 0,
             usedMinutesToday = 0
         ),
         BlockedAppEntity(
@@ -172,12 +172,12 @@ object DefaultSeedData {
         BlockedKeywordEntity(
             keyword = "shorts",
             enabled = false,
-            forceLocked = true
+            forceLocked = false
         ),
         BlockedKeywordEntity(
             keyword = "reels",
             enabled = false,
-            forceLocked = true
+            forceLocked = false
         ),
         BlockedKeywordEntity(
             keyword = "betting",
