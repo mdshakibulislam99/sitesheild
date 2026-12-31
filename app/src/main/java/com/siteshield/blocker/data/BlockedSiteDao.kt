@@ -59,6 +59,9 @@ interface BlockedSiteDao {
     @Query("UPDATE blocked_apps SET usedMinutesToday = :minutes WHERE packageName = :packageName")
     suspend fun updateAppUsageMinutes(packageName: String, minutes: Int)
 
+    @Query("UPDATE blocked_sites SET usedMinutesToday = :minutes WHERE domain = :domain")
+    suspend fun updateSiteUsageMinutes(domain: String, minutes: Int)
+
     @Query("UPDATE blocked_sites SET usedMinutesToday = 0")
     suspend fun resetDailySiteUsage()
 

@@ -433,6 +433,19 @@ class BlockerRepository(private val database: AppDatabase) {
         return null
     }
 
+    suspend fun findSiteRuleForHost(hostNoWww: String): BlockedSiteEntity? {
+        return dao.getEnabledSites().firstOrNull { site ->
+            val rule = site.domain.lowercase().removePrefix("www.")
+            hostNoWww == rule || (site.includeSubdomains && hostNoWww.endsWith(".$rule"))
+        }
+    }
+
+    suspend fun incrementSiteUsageMinutes(site: BlockedSiteEntity, minutesToAdd: Int): BlockedSiteEntity {
+        val updatedMinutes = (site.usedMinutesToday + minutesToAdd).coerceAtLeast(0)
+        dao.updateSiteUsageMinutes(site.domain, updatedMinutes)
+        return site.copy(usedMinutesToday = updatedMinutes)
+    }
+
     suspend fun recordQuery(domain: String, blocked: Boolean, matchedRule: String?) {
         if (blocked && matchedRule != null && !matchedRule.startsWith("keyword:")) {
             dao.incrementHitCount(matchedRule)

@@ -40,6 +40,21 @@ class BlockedOverlayActivity : ComponentActivity() {
         const val EXTRA_IS_FORCE_TAMPER = "extra_is_force_tamper"
         const val EXTRA_ITEM_HARD_BLOCK_UNTIL = "extra_item_hard_block_until"
         const val EXTRA_IS_PREVIEW = "extra_is_preview"
+
+        @Volatile
+        var isForeground: Boolean = false
+            private set
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isForeground = true
+        OverlayBlockerWindow.dismiss(this)
+    }
+
+    override fun onStop() {
+        isForeground = false
+        super.onStop()
     }
 
     private fun goHomeAndFinish() {

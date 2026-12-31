@@ -13,7 +13,7 @@ object DefaultSeedData {
     const val STRICT_MODE_PIN: String = "2580"
     const val FORCE_MODE_DEFAULT_MINUTES: Long = 10080L
     const val FORCE_MODE_RECOVERY_NOTE: String = "Staying focused and reclaiming my time and clarity."
-    const val FINGERPRINT_APP_LOCK_ENABLED: Boolean = true
+    const val FINGERPRINT_APP_LOCK_ENABLED: Boolean = false
     const val REQUIRE_FINGERPRINT_FOR_FORCE_MODE: Boolean = true
     const val REQUIRE_FINGERPRINT_FOR_SETTINGS: Boolean = true
     const val ALLOW_DEVICE_CREDENTIAL_FALLBACK: Boolean = true

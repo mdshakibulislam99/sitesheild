@@ -81,7 +81,7 @@ class MainActivity : FragmentActivity() {
                 1001
             )
         }
-        isAppUnlocked.value = !biometricLockEnabled.value
+        isAppUnlocked.value = !com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) || !biometricLockEnabled.value
 
         setContent {
             val engineCfg by viewModel.engineConfig.collectAsStateWithLifecycle()
@@ -266,7 +266,10 @@ class MainActivity : FragmentActivity() {
         if (usageAccessActive.value) {
             launchUsageGuardService(start = true)
         }
-        if (biometricLockEnabled.value && !isAppUnlocked.value) {
+        if (com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) &&
+            biometricLockEnabled.value &&
+            !isAppUnlocked.value
+        ) {
             promptAppUnlock()
         }
     }
@@ -274,6 +277,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations &&
+            com.siteshield.blocker.data.EnginePrefs.isOnboardingCompleted(this) &&
             SecurityPrefs.isAppLockEnabled(this) &&
             SecurityPrefs.isLockOnBackground(this)
         ) {

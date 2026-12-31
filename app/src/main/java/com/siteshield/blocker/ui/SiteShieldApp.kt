@@ -2825,7 +2825,12 @@ private fun SettingsTab(
                                 Text("Fingerprint security", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.onSurface)
                             }
                             Spacer(Modifier.height(4.dp))
-                            SettingsToggleRow("Fingerprint App Lock", "Require fingerprint to open SiteShield", biometricLockEnabled, onToggleBiometricLock)
+                            SettingsToggleRow(
+                                "Always Lock on App Open",
+                                "Require fingerprint/PIN every time you enter SiteShield (off = verify only on changes)",
+                                biometricLockEnabled,
+                                onToggleBiometricLock
+                            )
                             HorizontalDivider(color = colors.surfaceVariant)
                             SettingsToggleRow("Force Mode Guard", "Require fingerprint to start or extend Force Mode", forceModeFingerprintRequired, onToggleForceModeFingerprint)
                             HorizontalDivider(color = colors.surfaceVariant)

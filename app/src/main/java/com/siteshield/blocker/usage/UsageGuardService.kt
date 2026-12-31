@@ -25,6 +25,7 @@ import com.siteshield.blocker.data.AppDatabase
 import com.siteshield.blocker.data.BlockerRepository
 import com.siteshield.blocker.data.ForceModePrefs
 import com.siteshield.blocker.ui.BlockedOverlayActivity
+import com.siteshield.blocker.ui.OverlayBlockerWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -120,7 +121,7 @@ class UsageGuardService : Service() {
             val event = UsageEvents.Event()
             var visit = ForegroundVisit()
             var lastBlockedTimestamp = 0L
-            var lastQueryEnd = System.currentTimeMillis() - 10_000L
+            var lastQueryEnd = System.currentTimeMillis() - 2 * 60 * 60_000L
 
             while (isActive && _isRunning.value) {
                 try {
@@ -138,9 +139,10 @@ class UsageGuardService : Service() {
                     val now = System.currentTimeMillis()
                     if (now < lastQueryEnd) {
                         visit = ForegroundVisit()
-                        lastQueryEnd = now - 10_000L
+                        lastQueryEnd = now - 60_000L
                     }
-                    val queryStart = (lastQueryEnd - 500L).coerceAtLeast(now - 15_000L)
+                    val minLookback = if (visit.packageName == null) 2 * 60 * 60_000L else 15_000L
+                    val queryStart = (lastQueryEnd - 500L).coerceAtLeast(now - minLookback)
                     val events = usm.queryEvents(queryStart, now)
                     while (events.hasNextEvent()) {
                         events.getNextEvent(event)
@@ -156,7 +158,10 @@ class UsageGuardService : Service() {
                         // SiteShield uninstall protection is enforced specifically for SiteShield via Device Admin & Browser Guard)
                         val blockedApp = enabledApps.value[pkg.lowercase()]
                         val elapsed = SystemClock.elapsedRealtime()
-                        if (blockedApp != null && elapsed - lastBlockedTimestamp > 1100L &&
+                        if (blockedApp != null &&
+                            !BlockedOverlayActivity.isForeground &&
+                            !OverlayBlockerWindow.isShowing &&
+                            elapsed - lastBlockedTimestamp > 1100L &&
                             repository.shouldBlockApp(applicationContext, blockedApp)
                         ) {
                             lastBlockedTimestamp = elapsed
@@ -204,11 +209,26 @@ class UsageGuardService : Service() {
             putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, itemHardBlockUntilMs)
         }
         startActivity(blockIntent)
+        // Fallback for OEMs (e.g., Xiaomi MIUI / HyperOS) that silently block background startActivity()
+        // unless "Display pop-up windows while running in the background" is enabled.
+        scope.launch {
+            delay(250L)
+            if (!BlockedOverlayActivity.isForeground && VpnCoexistenceHelper.hasOverlayPermission(applicationContext)) {
+                OverlayBlockerWindow.show(
+                    context = applicationContext,
+                    blockedHost = host,
+                    matchedRule = rule,
+                    isForceTamper = isForceTamper,
+                    itemHardBlockUntilMs = itemHardBlockUntilMs
+                )
+            }
+        }
     }
 
     private fun stopGuard() {
         _isRunning.value = false
         monitorJob?.cancel()
+        OverlayBlockerWindow.dismiss(applicationContext)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

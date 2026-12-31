@@ -10,13 +10,14 @@ import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockerRepository
 import com.siteshield.blocker.data.ForceModePrefs
 import com.siteshield.blocker.ui.BlockedOverlayActivity
-import com.siteshield.blocker.usage.UsageGuardService
+import com.siteshield.blocker.ui.OverlayBlockerWindow
 import com.siteshield.blocker.usage.VpnCoexistenceHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,15 +40,28 @@ class BrowserAccessibilityService : AccessibilityService() {
     private var checkJob: Job? = null
     private var lastPackage: String? = null
     private var lastUrl: String? = null
+    private var pendingHost: String? = null
     private var lastCheckAt = 0L
+    private var activeLimitedHost: String? = null
+    private var activeLimitedLastTickMs: Long = 0L
+    private var activeLimitedAccumulatedMs: Long = 0L
 
     private val browserUrlBarIds = mapOf(
         "com.android.chrome" to listOf("com.android.chrome:id/url_bar"),
         "com.chrome.beta" to listOf("com.chrome.beta:id/url_bar"),
         "com.chrome.dev" to listOf("com.chrome.dev:id/url_bar"),
+        "com.chrome.canary" to listOf("com.chrome.canary:id/url_bar"),
         "org.mozilla.firefox" to listOf(
             "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
             "org.mozilla.firefox:id/url_bar_title"
+        ),
+        "org.mozilla.fenix" to listOf(
+            "org.mozilla.fenix:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.fenix:id/url_bar_title"
+        ),
+        "org.mozilla.focus" to listOf(
+            "org.mozilla.focus:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.focus:id/display_url"
         ),
         "com.sec.android.app.sbrowser" to listOf(
             "com.sec.android.app.sbrowser:id/location_bar_edit_text"
@@ -56,11 +70,19 @@ class BrowserAccessibilityService : AccessibilityService() {
         "com.microsoft.emmx" to listOf("com.microsoft.emmx:id/url_bar"),
         "com.opera.browser" to listOf("com.opera.browser:id/url_field"),
         "com.opera.mini.native" to listOf("com.opera.mini.native:id/url_field"),
+        "com.opera.gx" to listOf("com.opera.gx:id/url_field"),
         "com.duckduckgo.mobile.android" to listOf("com.duckduckgo.mobile.android:id/omnibarTextInput"),
         "com.vivaldi.browser" to listOf("com.vivaldi.browser:id/url_bar"),
         "com.kiwibrowser.browser" to listOf("com.kiwibrowser.browser:id/url_bar"),
+        "com.ecosia.android" to listOf("com.ecosia.android:id/url_bar"),
+        "com.yandex.browser" to listOf("com.yandex.browser:id/bro_omnibar_address_title_text", "com.yandex.browser:id/url_bar"),
         "com.android.browser" to listOf("com.android.browser:id/url", "com.android.browser:id/url_bar"),
-        "com.mi.globalbrowser" to listOf("com.mi.globalbrowser:id/url", "com.mi.globalbrowser:id/url_bar"),
+        "com.mi.globalbrowser" to listOf(
+            "com.mi.globalbrowser:id/url",
+            "com.mi.globalbrowser:id/url_bar",
+            "com.mi.globalbrowser:id/search_hint"
+        ),
+        "com.miui.browser" to listOf("com.miui.browser:id/url", "com.miui.browser:id/url_bar"),
         "com.heytap.browser" to listOf("com.heytap.browser:id/url_bar", "com.heytap.browser:id/search_src_text"),
         "com.coloros.browser" to listOf("com.coloros.browser:id/url_bar"),
         "com.vivo.browser" to listOf("com.vivo.browser:id/url_bar"),
@@ -75,31 +97,33 @@ class BrowserAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
+        val eventPkg = event?.packageName?.toString()
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString() ?: eventPkg ?: return
         if (pkg != lastPackage) {
             checkJob?.cancel()
             lastPackage = pkg
             lastUrl = null
+            pendingHost = null
             lastCheckAt = 0L
+            activeLimitedHost = null
+            activeLimitedAccumulatedMs = 0L
         }
         if (pkg == packageName || !::enabledApps.isInitialized) return
+        if (BlockedOverlayActivity.isForeground || OverlayBlockerWindow.isShowing) return
 
         if (pkg in systemManagementPackages) {
-            if (ForceModePrefs.isAnyLockActive(applicationContext)) {
-                val root = rootInActiveWindow ?: return
-                if (root.packageName?.toString() == pkg && isSiteShieldTamperScreen(root)) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastRedirectTimestamp >= 1200L) {
-                        lastRedirectTimestamp = now
-                        performGlobalAction(GLOBAL_ACTION_HOME)
-                        val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            putExtra(BlockedOverlayActivity.EXTRA_BLOCKED_HOST, "SiteShield Protection")
-                            putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, "Force Mode")
-                            putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, true)
-                        }
-                        startActivity(blockIntent)
-                    }
+            if (ForceModePrefs.isAnyLockActive(applicationContext) && root != null && isSiteShieldTamperScreen(root)) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastRedirectTimestamp >= 1200L) {
+                    lastRedirectTimestamp = now
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    launchBlockScreen(
+                        host = "SiteShield Protection",
+                        rule = "Force Mode",
+                        isForceTamper = true,
+                        hardBlockUntilMs = 0L
+                    )
                 }
             }
             return
@@ -110,12 +134,9 @@ class BrowserAccessibilityService : AccessibilityService() {
         val isLikelyBrowser = isKnownBrowser || isLikelyBrowserPackage(pkg)
         val elapsed = SystemClock.elapsedRealtime()
         if (!isLikelyBrowser) {
-            // Ordinary apps never need an accessibility tree. Let the usage guard own
-            // native interception, keeping this fallback when it cannot show the overlay.
             val blockedApp = enabledApps.value[pkg.lowercase()] ?: return
-            if (elapsed - lastCheckAt < 1_000L || checkJob?.isActive == true) return
+            if (elapsed - lastCheckAt < 800L || checkJob?.isActive == true) return
             lastCheckAt = elapsed
-            if (UsageGuardService.isRunning.value && VpnCoexistenceHelper.hasOverlayPermission(this)) return
             checkJob = scope.launch {
                 if (!withContext(Dispatchers.IO) { repository.shouldBlockApp(applicationContext, blockedApp) }) return@launch
                 val now = SystemClock.elapsedRealtime()
@@ -124,37 +145,39 @@ class BrowserAccessibilityService : AccessibilityService() {
 
                 repository.recordAppIntercept(blockedApp)
                 performGlobalAction(GLOBAL_ACTION_HOME)
-
-                val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    putExtra(BlockedOverlayActivity.EXTRA_BLOCKED_HOST, blockedApp.name)
-                    putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, blockedApp.packageName)
-                    putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, false)
-                    putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, blockedApp.hardBlockUntilMs)
-                }
-                startActivity(blockIntent)
+                launchBlockScreen(
+                    host = blockedApp.name,
+                    rule = blockedApp.packageName,
+                    isForceTamper = false,
+                    hardBlockUntilMs = blockedApp.hardBlockUntilMs
+                )
             }
             return
         }
 
         // 3. Browser Address Bar Website & URL Keyword Guard (known browsers + fallback heuristic for obscure browsers)
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != pkg) return
+        if (root == null) return
         val urlBarIds = browserUrlBarIds[pkg]
         val rawUrl = (if (urlBarIds != null) extractUrlFromBrowser(root, urlBarIds) else null)
             ?: extractFallbackBrowserUrl(root)
             ?: return
-        if (rawUrl == lastUrl && elapsed - lastCheckAt < 1_000L) return
-        checkJob?.cancel()
-        lastUrl = rawUrl
-        lastCheckAt = elapsed
         val host = repository.normalizeDomain(rawUrl)
         if (host.isBlank() || !host.contains(".")) return
 
+        if (rawUrl == lastUrl && elapsed - lastCheckAt < 1_000L) return
+        if (host == pendingHost && checkJob?.isActive == true) return
+        checkJob?.cancel()
+        lastUrl = rawUrl
+        pendingHost = host
+        lastCheckAt = elapsed
+
         checkJob = scope.launch {
             val matched = withContext(Dispatchers.IO) {
+                trackSiteDailyLimitIfNeeded(host)
                 repository.findBlockingRule(applicationContext, rawUrl)
-            } ?: return@launch
+            }
+            pendingHost = null
+            if (matched == null) return@launch
             val now = SystemClock.elapsedRealtime()
             if (now - lastRedirectTimestamp < 1200L) return@launch
             lastRedirectTimestamp = now
@@ -166,15 +189,69 @@ class BrowserAccessibilityService : AccessibilityService() {
             )
 
             performGlobalAction(GLOBAL_ACTION_BACK)
+            launchBlockScreen(
+                host = host,
+                rule = matched.domain,
+                isForceTamper = false,
+                hardBlockUntilMs = matched.hardBlockUntilMs
+            )
+        }
+    }
 
-            val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(BlockedOverlayActivity.EXTRA_BLOCKED_HOST, host)
-                putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, matched.domain)
-                putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, false)
-                putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, matched.hardBlockUntilMs)
-            }
+    private fun launchBlockScreen(
+        host: String,
+        rule: String,
+        isForceTamper: Boolean,
+        hardBlockUntilMs: Long
+    ) {
+        val blockIntent = Intent(applicationContext, BlockedOverlayActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(BlockedOverlayActivity.EXTRA_BLOCKED_HOST, host)
+            putExtra(BlockedOverlayActivity.EXTRA_MATCHED_RULE, rule)
+            putExtra(BlockedOverlayActivity.EXTRA_IS_FORCE_TAMPER, isForceTamper)
+            putExtra(BlockedOverlayActivity.EXTRA_ITEM_HARD_BLOCK_UNTIL, hardBlockUntilMs)
+        }
+        try {
             startActivity(blockIntent)
+        } catch (_: RuntimeException) {
+        }
+        scope.launch {
+            delay(250L)
+            if (!BlockedOverlayActivity.isForeground && VpnCoexistenceHelper.hasOverlayPermission(applicationContext)) {
+                OverlayBlockerWindow.show(
+                    context = applicationContext,
+                    blockedHost = host,
+                    matchedRule = rule,
+                    isForceTamper = isForceTamper,
+                    itemHardBlockUntilMs = hardBlockUntilMs
+                )
+            }
+        }
+    }
+
+    private suspend fun trackSiteDailyLimitIfNeeded(host: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (activeLimitedHost != host) {
+            activeLimitedHost = host
+            activeLimitedLastTickMs = now
+            activeLimitedAccumulatedMs = 0L
+            return
+        }
+        val delta = (now - activeLimitedLastTickMs).coerceIn(0L, 15_000L)
+        activeLimitedLastTickMs = now
+        activeLimitedAccumulatedMs += delta
+        if (activeLimitedAccumulatedMs < 60_000L) return
+
+        val minutesToAdd = (activeLimitedAccumulatedMs / 60_000L).toInt()
+        activeLimitedAccumulatedMs %= 60_000L
+        val hostNoWww = host.removePrefix("www.")
+        val matchingSite = repository.findSiteRuleForHost(hostNoWww) ?: return
+        if (matchingSite.dailyLimitMinutes > 0) {
+            repository.incrementSiteUsageMinutes(matchingSite, minutesToAdd)
         }
     }
 
@@ -220,11 +297,15 @@ class BrowserAccessibilityService : AccessibilityService() {
         return lower.contains("browser") ||
             lower.contains("chrome") ||
             lower.contains("firefox") ||
+            lower.contains("fenix") ||
             lower.contains("opera") ||
             lower.contains("duckduckgo") ||
             lower.contains("vivaldi") ||
             lower.contains("brave") ||
             lower.contains("kiwi") ||
+            lower.contains("ecosia") ||
+            lower.contains("yandex") ||
+            lower.contains("googlequicksearchbox") ||
             lower.contains("webview")
     }
 
@@ -242,8 +323,13 @@ class BrowserAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun extractFallbackBrowserUrl(node: AccessibilityNodeInfo?, depth: Int = 0): String? {
-        if (node == null || depth > 7) return null
+    private fun extractFallbackBrowserUrl(
+        node: AccessibilityNodeInfo?,
+        depth: Int = 0,
+        visited: IntArray = intArrayOf(0)
+    ): String? {
+        if (node == null || depth > 18 || visited[0] >= 150) return null
+        visited[0]++
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
         val className = node.className?.toString()?.lowercase().orEmpty()
         val looksLikeAddressBar = viewId.contains("url") ||
@@ -261,7 +347,7 @@ class BrowserAccessibilityService : AccessibilityService() {
             }
         }
         for (i in 0 until node.childCount) {
-            val found = extractFallbackBrowserUrl(node.getChild(i), depth + 1)
+            val found = extractFallbackBrowserUrl(node.getChild(i), depth + 1, visited)
             if (found != null) return found
         }
         return null
