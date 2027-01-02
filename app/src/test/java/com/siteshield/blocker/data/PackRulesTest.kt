@@ -49,9 +49,11 @@ class PackRulesTest {
     @Test fun partialPackCanBeTurnedOffEvenWhenOnlyAKeywordRemains() {
         keywords["example"] = BlockedKeywordEntity(keyword = "example")
         assertEquals("1 of 3", state().status)
+        assertFalse(state().isOff)
         assertTrue(state().canTurnOff)
         change(false)
         assertEquals("Off", state().status)
+        assertTrue(state().isOff)
     }
 
     @Test fun activeTimersRemainImmutableAndUnlockedSitesCanStillPause() {

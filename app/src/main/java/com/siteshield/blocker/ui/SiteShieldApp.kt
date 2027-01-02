@@ -6,6 +6,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -32,8 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -43,20 +48,24 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.siteshield.blocker.R
 import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockedKeywordEntity
 import com.siteshield.blocker.data.BlockedSiteEntity
+import com.siteshield.blocker.data.EnginePrefs
 import com.siteshield.blocker.data.EngineConfigSnapshot
-import com.siteshield.blocker.data.packState
-import com.siteshield.blocker.data.PackState
+import com.siteshield.blocker.data.CategorySelection
+import com.siteshield.blocker.data.selectedRules
 import com.siteshield.blocker.data.ScheduleRuleEntity
 import com.siteshield.blocker.usage.InstalledAppInfo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 private val IsDarkTheme: Boolean
     @Composable get() = MaterialTheme.colorScheme.background.red < 0.2f
@@ -89,6 +98,11 @@ private val TealSolid = Color(0xFF0F766E)
 private val Teal300 = Color(0xFF5EEAD4)
 private val Teal50: Color
     @Composable get() = if (IsDarkTheme) Color(0xFF0F2D2E) else Color(0xFFF0FDFA)
+private val HardModalRose = Color(0xFFE8174B)
+private val HardModalPink = Color(0xFFFFE7EE)
+private val HardModalBorder = Color(0xFFE7E7F0)
+private val HardModalInk = Color(0xFF171927)
+private val HardModalMuted = Color(0xFF626B7D)
 private val Red950 = Color(0xFF450A0A)
 private val RedSolid = Color(0xFFDC2626)
 private val RedHeading: Color
@@ -275,6 +289,13 @@ fun SiteShieldApp(
                     )
                     1 -> BlocklistTab(
                         protectPageChange = onProtectedChange,
+                        accessibilityGuardActive = accessibilityGuardActive,
+                        usageGuardRunning = usageGuardRunning,
+                        usageAccessGranted = usageAccessGranted,
+                        overlayGranted = overlayGranted,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onOpenOverlaySettings = onOpenOverlaySettings,
+                        onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                         sites = sites,
                         apps = apps,
                         installedApps = viewModel.installedApps,
@@ -312,14 +333,7 @@ fun SiteShieldApp(
                             else viewModel.toggleKeyword(rule)
                         },
                         onDeleteKeyword = { rule -> onProtectedChange { viewModel.deleteKeyword(rule) } },
-                        onToggleCategoryPack = { domains, category, filters, enable ->
-                            if (enable) viewModel.toggleCategoryPack(domains, category, filters, true)
-                            else onProtectedChange { viewModel.toggleCategoryPack(domains, category, filters, false) }
-                        },
-                        onActivateCategoryPackHardBlock = { domains, category, kws, durationMins ->
-                            viewModel.activateCategoryPackHardBlock(domains, category, kws, durationMins)
-                        },
-                        onTogglePackDomain = { domain, category -> onProtectedChange { viewModel.togglePackDomain(domain, category) } }
+                        applyCategory = viewModel::applyCategory
                     )
                     2 -> SchedulesTab(
                         schedules = viewModel.schedules.collectAsStateWithLifecycle().value,
@@ -422,12 +436,19 @@ private data class HardBlockTargetUi(
     val site: BlockedSiteEntity? = null,
     val app: BlockedAppEntity? = null,
     val pack: BuiltInCategoryPack? = null,
-    val packDomains: List<String>? = null
+    val selection: CategorySelection? = null
 )
 
 @Composable
 private fun BlocklistTab(
     protectPageChange: (() -> Unit) -> Unit,
+    accessibilityGuardActive: Boolean,
+    usageGuardRunning: Boolean,
+    usageAccessGranted: Boolean,
+    overlayGranted: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenUsageAccessSettings: () -> Unit,
     sites: List<BlockedSiteEntity>,
     apps: List<BlockedAppEntity>,
     installedApps: StateFlow<List<InstalledAppInfo>?>,
@@ -452,15 +473,17 @@ private fun BlocklistTab(
     onAddKeyword: (String) -> Unit,
     onToggleKeyword: (BlockedKeywordEntity) -> Unit,
     onDeleteKeyword: (BlockedKeywordEntity) -> Unit,
-    onToggleCategoryPack: (List<String>, String, List<String>, Boolean) -> Unit,
-    onActivateCategoryPackHardBlock: (List<String>, String, List<String>, Int) -> Unit,
-    onTogglePackDomain: (String, String) -> Unit
+    applyCategory: (CategorySelection, Int?, (Boolean) -> Unit) -> Unit
 ) {
+    val context = LocalContext.current
+    var pageCategories by remember(context) { mutableStateOf(EnginePrefs.pageCategories(context)) }
     val nowMs by expiryClock(timedLocks)
+    val lockedGroups = BUILT_IN_PACKS.filter {
+        categoryLocked(it.category, sites, apps, keywords, nowMs, forceModeActive)
+    }.map { it.category }.toSet()
     val colors = MaterialTheme.colorScheme
-    var subTab by rememberSaveable { mutableIntStateOf(0) }
+    var subTab by rememberSaveable { mutableIntStateOf(3) }
     var siteSearch by rememberSaveable { mutableStateOf("") }
-    var showCategories by rememberSaveable { mutableStateOf(false) }
     var appSearch by rememberSaveable { mutableStateOf("") }
     var showInstalledPicker by rememberSaveable { mutableStateOf(false) }
     var showCustomAppForm by remember { mutableStateOf(false) }
@@ -470,8 +493,28 @@ private fun BlocklistTab(
     var hardBlockTarget by remember { mutableStateOf<HardBlockTargetUi?>(null) }
     var editingRule by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (isApp, entityId)
     var lockedNotice by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val filtersByName = remember(keywords) { keywords.associateBy { it.keyword.lowercase() } }
-    var infoPack by remember { mutableStateOf<BuiltInCategoryPack?>(null) }
+    var packId by rememberSaveable { mutableStateOf<String?>(null) }
+    val infoPack = BUILT_IN_PACKS.find { it.id == packId }
+    var busy by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    fun submit(selection: CategorySelection, minutes: Int? = null) {
+        if (busy) return
+        busy = true
+        applyCategory(selection, minutes) { success ->
+            busy = false
+            if (success) {
+                pageCategories = EnginePrefs.pageCategories(context)
+                val label = BUILT_IN_PACKS.find { it.category == selection.category }?.name ?: selection.category
+                packId = null
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (selection.empty) "$label turned off" else "Saved changes to $label"
+                    )
+                }
+            } else lockedNotice = "Changes not saved" to "Check active locks and try again."
+        }
+    }
 
     var adding by rememberSaveable { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -479,18 +522,14 @@ private fun BlocklistTab(
     androidx.activity.compose.BackHandler(picker) { showInstalledPicker = false }
 
     var showPaused by rememberSaveable(subTab) { mutableStateOf(false) }
-    val counts = listOf(
-        sites.count { it.enabled || it.hardBlockUntilMs > nowMs },
-        apps.count { it.enabled || it.hardBlockUntilMs > nowMs },
-        keywords.count { it.enabled }
-    )
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         if (!picker) {
             Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Blocklist", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold,
                     letterSpacing = (-.5).sp, color = colors.onSurface)
-                Button(
+                if (subTab != 3) Button(
                     onClick = {
                         if (subTab == 1) { appSearch = ""; showInstalledPicker = true }
                         else { showCustomAppForm = false; adding = true }
@@ -508,21 +547,17 @@ private fun BlocklistTab(
             Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Row(Modifier.fillMaxWidth().selectableGroup().padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    listOf("Sites" to LucideIcons.Globe, "Apps" to LucideIcons.Smartphone,
-                        "Filters" to LucideIcons.Hash).forEachIndexed { index, (title, icon) ->
+                    listOf(3 to "Categories", 0 to "Websites", 1 to "Apps", 2 to "Keywords").forEach { (index, title) ->
                         val selected = subTab == index
-                        val tint = if (selected) colors.primary else colors.onSurfaceVariant
-                        if (index > 0) VerticalDivider(Modifier.height(20.dp), color = colors.outlineVariant)
-                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        Box(Modifier.weight(if (index == 1) .67f else 1f)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) colors.primaryContainer else Color.Transparent)
                             .selectable(selected, role = Role.Tab, onClick = {
                                 if (!selected) { subTab = index; siteSearch = "" }
-                            }).heightIn(min = 40.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                            Icon(icon, null, Modifier.size(16.dp), tint = tint)
-                            Text("$title ${counts[index]}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.sp, color = tint)
+                            }).heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                            Text(title, fontSize = 13.sp, textAlign = TextAlign.Center,
+                                fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp,
+                                color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant)
                         }
                     }
                 }
@@ -553,6 +588,69 @@ private fun BlocklistTab(
             }
         }
 
+        if (subTab == 3) {
+            val usageReady = accessibilityGuardActive || (usageGuardRunning && usageAccessGranted)
+            val hasCategoryApps = apps.any { it.enabled && it.packOwner != null }
+            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                if (!accessibilityGuardActive) {
+                    item("perm_browser") {
+                        PermissionWarningBanner(
+                            title = "Browser Guard is off",
+                            detail = "Enable Accessibility protection to block websites and AI pages.",
+                            onEnable = onOpenAccessibilitySettings,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                } else if (hasCategoryApps && !usageReady) {
+                    item("perm_usage") {
+                        PermissionWarningBanner(
+                            title = "App monitoring is off",
+                            detail = "Enable Usage access to block category apps.",
+                            onEnable = onOpenUsageAccessSettings,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                } else if (hasCategoryApps && !overlayGranted) {
+                    item("perm_overlay") {
+                        PermissionWarningBanner(
+                            title = "Display over apps is off",
+                            detail = "Enable overlay permission to block category apps.",
+                            onEnable = onOpenOverlaySettings,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                }
+                listOf("protection", "distractions").forEach { group ->
+                    item(group) {
+                        Text(group.uppercase(), Modifier.padding(horizontal = 5.dp, vertical = 12.dp),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.onSurfaceVariant)
+                        Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                            Column {
+                                BUILT_IN_PACKS.filter { it.group == group }.forEachIndexed { i, pack ->
+                                    if (i > 0) HorizontalDivider(Modifier.padding(start = 56.dp))
+                                    val state = selectedRules(pack.category, sites, apps, keywords, pageCategories)
+                                    val reservedCount = sites.count {
+                                        it.enabled && it.packOwner != pack.category && it.domain in pack.domains
+                                    }
+                                    val totalDomains = ((pack.domains + sites.filter { it.category == pack.category }.map { it.domain })
+                                        .distinct().size - reservedCount).coerceAtLeast(0)
+                                    CategoryPackRow(pack, state, totalDomains, pack.category in lockedGroups) { packId = pack.id }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(16.dp))
+                    Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                        PageDetectionSettings(pageCategories, { updated ->
+                            EnginePrefs.setPageCategories(context, updated)
+                            pageCategories = updated
+                        }, protectPageChange, lockedGroups)
+                    }
+                }
+            }
+        } else {
         val query = if (picker) appSearch else siteSearch
         androidx.compose.foundation.text.BasicTextField(
             value = query,
@@ -569,7 +667,7 @@ private fun BlocklistTab(
                         Spacer(Modifier.width(10.dp))
                         Box(Modifier.weight(1f)) {
                             if (query.isEmpty()) Text(if (picker) "Search installed apps" else
-                                listOf("Search websites", "Search apps", "Search filters")[subTab],
+                                listOf("Search websites", "Search apps", "Search keywords")[subTab],
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                             input()
                         }
@@ -584,14 +682,13 @@ private fun BlocklistTab(
         )
         Spacer(Modifier.height(4.dp))
 
-        val siteByDomain = remember(sites) { sites.associateBy { it.domain.lowercase() } }
         val installed = if (picker) installedApps.collectAsStateWithLifecycle().value else null
         val byPackage = remember(apps) { apps.associateBy { it.packageName } }
         val search = query.trim()
         val visibleSites = remember(sites, search, subTab) {
             when {
                 subTab != 0 -> emptyList()
-                search.isEmpty() -> individualBlockedSites(sites)
+                search.isEmpty() -> sites
                 else -> sites.filter { it.domain.contains(search, true) }
             }
         }
@@ -620,40 +717,6 @@ private fun BlocklistTab(
                 contentPadding = PaddingValues(bottom = 28.dp)
             ) {
                 if (subTab == 0) {
-                    if (siteSearch.isBlank()) {
-                        item("categories_section") {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text("PROTECTION PACKS", Modifier.weight(1f), fontSize = 11.sp,
-                                    letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
-                                TextButton(onClick = { showCategories = !showCategories },
-                                    contentPadding = PaddingValues(0.dp)) {
-                                    Text(if (showCategories) "Show less" else "See all", fontSize = 13.sp)
-                                }
-                            }
-                            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
-                                Column {
-                                    val packs = if (showCategories) BUILT_IN_PACKS else BUILT_IN_PACKS.take(3)
-                                    packs.forEachIndexed { index, pack ->
-                                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp),
-                                            color = colors.outlineVariant)
-                                        val packDomains = (pack.domains + sites
-                                            .filter { it.category.equals(pack.category, ignoreCase = true) }
-                                            .map { it.domain })
-                                            .distinctBy { it.lowercase() }
-                                        val state = packState(packDomains, pack.keywords, siteByDomain,
-                                            filtersByName, nowMs, forceModeActive)
-                                        CategoryPackRow(pack, state) { infoPack = pack }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (siteSearch.isBlank()) {
-                        item("page_detection") { PageDetectionSettings(protectPageChange) }
-                    }
-
                     val (activeSites, pausedSites) = visibleSites.partition { it.enabled || it.hardBlockUntilMs > nowMs }
 
                     if (activeSites.isNotEmpty()) {
@@ -762,6 +825,10 @@ private fun BlocklistTab(
                         }
                     }
                 } else {
+                    item("keyword_info") {
+                        Text("Each keyword matches anywhere in a URL. These rules work independently of AI.",
+                            Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                     val (activeFilters, pausedFilters) = visibleFilters.partition { it.enabled }
                     if (activeFilters.isNotEmpty()) {
                         blocklistSectionItems(
@@ -772,7 +839,7 @@ private fun BlocklistTab(
                         ) { kw ->
                             val remove = { pendingRemoval = kw.keyword to { onDeleteKeyword(kw) } }
                             RuleRow(
-                                kw.keyword, null, "Keyword", kw.enabled, 0, 0, 0L,
+                                kw.keyword, null, "Keyword", kw.enabled, 0, 0, kw.hardBlockUntilMs,
                                 forceModeActive && kw.enabled && kw.forceLocked,
                                 { onToggleKeyword(kw) }, remove, remove
                             )
@@ -792,7 +859,7 @@ private fun BlocklistTab(
                         ) { kw ->
                             val remove = { pendingRemoval = kw.keyword to { onDeleteKeyword(kw) } }
                             RuleRow(
-                                kw.keyword, null, "Keyword", kw.enabled, 0, 0, 0L,
+                                kw.keyword, null, "Keyword", kw.enabled, 0, 0, kw.hardBlockUntilMs,
                                 forceModeActive && kw.enabled && kw.forceLocked,
                                 { onToggleKeyword(kw) }, remove, remove
                             )
@@ -801,7 +868,7 @@ private fun BlocklistTab(
                 }
 
                 if (!picker && when (subTab) {
-                    0 -> visibleSites.isEmpty()
+                    0 -> visibleSites.isEmpty() && (search.isNotEmpty() || sites.isEmpty())
                     1 -> visibleApps.isEmpty()
                     else -> visibleFilters.isEmpty()
                 }) {
@@ -819,9 +886,9 @@ private fun BlocklistTab(
                                     else -> "No keyword filters"
                                 },
                                 subtitle = when (subTab) {
-                                    0 -> "Add a domain or enable a protection pack above."
+                                    0 -> "Add a domain or choose a category."
                                     1 -> "Choose installed apps to block or set daily time limits."
-                                    else -> "Block any URL or page containing specific keywords."
+                                    else -> "Block URLs containing your keywords, even with AI off."
                                 },
                                 actionLabel = when (subTab) {
                                     0 -> "Add website"
@@ -847,6 +914,12 @@ private fun BlocklistTab(
             }
         }
     }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+    )
+    }
     pendingRemoval?.let { (label, remove) ->
     AlertDialog(onDismissRequest = { pendingRemoval = null }, title = { Text("Remove $label?") },
             text = { Text("This rule will be removed from your blocklist.") },
@@ -863,7 +936,7 @@ private fun BlocklistTab(
                         OutlinedTextField(customAppPkg, { customAppPkg = it }, label = { Text("Package name") }, singleLine = true)
                     }
                     subTab == 0 -> OutlinedTextField(domainInput, onDomainInputChange, label = { Text("example.com") }, singleLine = true)
-                    else -> OutlinedTextField(keywordInput, { keywordInput = it }, label = { Text("Keyword") }, singleLine = true)
+                    else -> OutlinedTextField(keywordInput, { keywordInput = it }, label = { Text("Keyword") }, supportingText = { Text("At least 2 characters. Matches anywhere in a URL, even with AI off.") }, singleLine = true)
                 }
             }
         },
@@ -872,7 +945,7 @@ private fun BlocklistTab(
             Button(enabled = when (subTab) {
                 0 -> domainInput.contains('.')
                 1 -> customAppName.isNotBlank() && customAppPkg.contains('.')
-                else -> keywordInput.isNotBlank()
+                else -> keywordInput.trim().length >= 2
             }, onClick = {
                 when (subTab) {
                     0 -> onAddDomain(domainInput, "Custom")
@@ -886,256 +959,33 @@ private fun BlocklistTab(
         })
 
     infoPack?.let { pack ->
-        var packInfoSearch by remember(pack.id) { mutableStateOf("") }
-        var packDomainInput by rememberSaveable(pack.id) { mutableStateOf("") }
-        val siteByDomain = remember(sites) { sites.associateBy { it.domain.lowercase() } }
-        val packDomains = remember(pack, sites) {
-            (pack.domains + sites.filter { it.category.equals(pack.category, ignoreCase = true) }.map { it.domain })
-                .distinctBy { it.lowercase() }
-        }
-        val state = packState(packDomains, pack.keywords, siteByDomain, filtersByName, nowMs, forceModeActive)
-        val enabledCount = state.enabledDomains
-        val packUntil = state.hardUntil
-        val isPackHardLocked = packUntil > 0L
-        val isAllBlocked = state.allOn
-        val offLabel = when {
-            !state.canTurnOff -> "Locked"
-            state.lockedCount > 0 -> "Turn off unlocked"
-            else -> "Turn Off"
-        }
-        val filteredDomains = packDomains.filter { dom ->
-            packInfoSearch.isBlank() || dom.contains(packInfoSearch.trim(), ignoreCase = true)
-        }
-
-        AlertDialog(
-            onDismissRequest = { infoPack = null },
-            containerColor = CardSurface,
-            shape = RoundedCornerShape(24.dp),
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(pack.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Slate900)
-                    Text(
-                        if (!isPackHardLocked && state.lockedCount > 0)
-                            "${state.lockedCount} locked rules stay on until their timers expire."
-                        else pack.scopeNote, fontSize = 11.sp, color = Slate500
-                    )
-                }
+        val original = selectedRules(pack.category, sites, apps, keywords, pageCategories)
+        CategoryEditor(
+            pack = pack,
+            original = original,
+            installed = installedApps.collectAsStateWithLifecycle().value,
+            sites = sites,
+            apps = apps,
+            filters = keywords,
+            locked = pack.category in lockedGroups,
+            browserReady = accessibilityGuardActive,
+            overlayGranted = overlayGranted,
+            usageReady = accessibilityGuardActive || (usageGuardRunning && usageAccessGranted),
+            busy = busy,
+            back = { packId = null },
+            onEnableBrowserGuard = onOpenAccessibilitySettings,
+            onEnableOverlay = onOpenOverlaySettings,
+            onEnableUsageAccess = onOpenUsageAccessSettings,
+            save = { selection ->
+                if (selection.reduces(original)) protectPageChange { submit(selection) }
+                else submit(selection)
             },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Blocked domains (${packDomains.size})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Slate700
-                        )
-                        Text(
-                            text = if (isPackHardLocked) {
-                                "Hard · ${focusCountdown(packUntil - clockUntil(packUntil).value)}"
-                            } else {
-                                "$enabledCount/${packDomains.size} on"
-                            },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPackHardLocked) Red700 else Teal700
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = packInfoSearch,
-                        onValueChange = { packInfoSearch = it },
-                        placeholder = { Text("Search ${packDomains.size} domains...", fontSize = 12.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (filteredDomains.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Slate50,
-                                border = BorderStroke(1.dp, Slate200),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "No domains match '$packInfoSearch'",
-                                    fontSize = 12.sp,
-                                    color = Slate500,
-                                    modifier = Modifier.padding(14.dp)
-                                )
-                            }
-                        } else {
-                            filteredDomains.forEach { domain ->
-                                val matched = siteByDomain[domain.lowercase()]
-                                val hardLocked = matched != null && matched.hardBlockUntilMs > nowMs
-                                val isBlocked = matched != null && (matched.enabled || hardLocked)
-                                val locked = hardLocked || (forceModeActive && matched?.forceLocked == true && isBlocked)
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = when {
-                                        hardLocked -> Red50
-                                        isBlocked -> Teal50
-                                        else -> Slate50
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        when {
-                                            hardLocked -> Red200
-                                            isBlocked -> Teal700.copy(alpha = 0.35f)
-                                            else -> Slate200
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            if (!locked) {
-                                                onTogglePackDomain(domain, pack.category)
-                                            }
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = domain,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            color = if (hardLocked) Red700 else if (isBlocked) Slate900 else Slate600,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (locked) "Locked" else if (isBlocked) "Blocked" else "Off",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (hardLocked) Red700 else if (isBlocked) Teal700 else Slate500
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (pack.keywords.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "URL keywords (${state.enabledKeywords}/${pack.keywords.size} on) · " +
-                                    pack.keywords.joinToString(" · ") { name ->
-                                        if (filtersByName[name]?.enabled == true) name else "$name (off)"
-                                    },
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = Slate600
-                            )
-                        }
-                    }
-                    if (pack.id == "adult") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = packDomainInput,
-                                onValueChange = { packDomainInput = it },
-                                placeholder = { Text("Add a website", fontSize = 12.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                enabled = packDomainInput.trim().contains('.'),
-                                onClick = {
-                                    onAddDomain(packDomainInput, pack.category)
-                                    packDomainInput = ""
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Text("Add")
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (isPackHardLocked) {
-                    Button(
-                        onClick = { infoPack = null },
-                        colors = ButtonDefaults.buttonColors(containerColor = Obsidian900, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Done", maxLines = 1)
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                infoPack = null
-                                hardBlockTarget = HardBlockTargetUi(
-                                    isApp = false,
-                                    label = pack.name,
-                                    sublabel = "${packDomains.size} domains",
-                                    pack = pack,
-                                    packDomains = packDomains
-                                )
-                            },
-                            border = BorderStroke(1.dp, Red200),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Red700),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Hard", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                        Button(
-                            enabled = !isAllBlocked || state.canTurnOff,
-                            onClick = { onToggleCategoryPack(packDomains, pack.category, pack.keywords, !isAllBlocked) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isAllBlocked) Obsidian900 else TealSolid,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = if (isAllBlocked) offLabel else "Block all",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            },
-            dismissButton = if (isPackHardLocked) null else {
-                {
-                    if (!isAllBlocked && state.canTurnOff) {
-                        TextButton(onClick = { onToggleCategoryPack(packDomains, pack.category, pack.keywords, false) }) {
-                            Text(offLabel, color = Slate600)
-                        }
-                    } else {
-                        TextButton(onClick = { infoPack = null }) { Text("Close", color = Slate600) }
-                    }
-                }
+            hard = { selection ->
+                hardBlockTarget = HardBlockTargetUi(
+                    false, pack.name,
+                    selection.statusBadge(pack.domains.size),
+                    pack = pack, selection = selection
+                )
             }
         )
     }
@@ -1190,11 +1040,7 @@ private fun BlocklistTab(
                     target.label,
                     durationMins,
                     {
-                        target.pack?.let { p ->
-                            onActivateCategoryPackHardBlock(
-                                target.packDomains ?: p.domains, p.category, p.keywords, durationMins
-                            )
-                        }
+                        target.selection?.let { submit(it, durationMins) }
                         target.site?.let { onActivateSiteHardBlock(it, durationMins) }
                         target.app?.let { onActivateAppHardBlock(it, durationMins) }
                     },
@@ -1303,196 +1149,394 @@ private fun HardBlockConfirmDialog(
         else -> "website"
     }
 
-AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = CardSurface,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Lock, contentDescription = null, tint = Red700, modifier = Modifier.size(20.dp))
-                Column {
-                    Text("Confirm Hard Block", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Slate900)
-                    Text(target.label, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Red700, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Red50,
-                    border = BorderStroke(1.dp, Red200)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 440.dp)
+                .fillMaxHeight(0.92f)
+                .heightIn(min = 540.dp, max = 780.dp),
+            shape = RoundedCornerShape(30.dp),
+            color = Color(0xFFFFFCFE),
+            shadowElevation = 20.dp
+        ) {
+            Box {
+                HardBlockConfirmBackdrop(Modifier.fillMaxSize())
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            "Verification and uninstall protection",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = RedHeading
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "Verify your identity and approve Device admin to block this $noun. Android requires deactivation before uninstall. You can revoke permission in Android Settings at any time. SiteShield requests release after the last timer ends.",
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            color = Red700
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("How long do you want to lock it?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Slate900)
-                    Text(
-                        text = if (useCustom) "Presets" else "Custom",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Teal700,
-                        modifier = Modifier.clickable { useCustom = !useCustom }
-                    )
-                }
-
-                if (!useCustom) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        HARD_BLOCK_DURATION_PRESETS.chunked(4).forEach { rowItems ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                rowItems.forEach { (mins, label) ->
-                                    val active = selectedMinutes == mins
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (active) RedSolid else Slate50,
-                                        border = BorderStroke(1.dp, if (active) RedSolid else Slate200),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { selectedMinutes = mins }
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (active) Color.White else Slate700,
-                                            modifier = Modifier
-                                                .padding(vertical = 8.dp)
-                                                .wrapContentWidth(Alignment.CenterHorizontally)
-                                        )
-                                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(60.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                val shield = Path().apply {
+                                    moveTo(size.width * 0.5f, size.height * 0.04f)
+                                    lineTo(size.width * 0.9f, size.height * 0.22f)
+                                    lineTo(size.width * 0.86f, size.height * 0.62f)
+                                    cubicTo(
+                                        size.width * 0.82f, size.height * 0.82f,
+                                        size.width * 0.62f, size.height * 0.94f,
+                                        size.width * 0.5f, size.height
+                                    )
+                                    cubicTo(
+                                        size.width * 0.38f, size.height * 0.94f,
+                                        size.width * 0.18f, size.height * 0.82f,
+                                        size.width * 0.14f, size.height * 0.62f
+                                    )
+                                    lineTo(size.width * 0.1f, size.height * 0.22f)
+                                    close()
                                 }
+                                drawPath(shield, Brush.verticalGradient(listOf(Color(0xFFFF526D), HardModalRose)))
                             }
+                            Icon(Icons.Outlined.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Box(Modifier.width(1.dp).height(58.dp).background(HardModalBorder))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "Confirm Hard Block",
+                                color = HardModalInk,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                target.label,
+                                color = HardModalRose,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.8f))
+                        ) {
+                            Icon(LucideIcons.X, contentDescription = "Close", tint = HardModalMuted)
                         }
                     }
-                } else {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        OutlinedTextField(
-                            value = customValue,
-                            onValueChange = { input -> customValue = input.filter { it.isDigit() }.take(4) },
-                            label = { Text("Time", fontSize = 11.sp) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.width(86.dp)
-                        )
-                        listOf("Min", "Hrs", "Days").forEachIndexed { idx, unitLabel ->
-                            val picked = customUnitIndex == idx
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (picked) RedSolid else Slate50,
-                                border = BorderStroke(1.dp, if (picked) RedSolid else Slate200),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .clickable { customUnitIndex = idx }
+                        Surface(
+                            shape = RoundedCornerShape(17.dp),
+                            color = HardModalPink.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, HardModalRose.copy(alpha = 0.12f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                                    Icon(LucideIcons.Shield, null, tint = HardModalRose, modifier = Modifier.size(38.dp))
+                                    Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Box(Modifier.width(1.dp).height(95.dp).background(HardModalRose.copy(alpha = 0.24f)))
+                                Spacer(Modifier.width(12.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = unitLabel,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (picked) Color.White else Slate700
+                                        "Verification and uninstall protection",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = HardModalInk
+                                    )
+                                    Text(
+                                        "Verify your identity and approve Device admin to block this $noun. Android requires deactivation before uninstall. You can revoke permission in Android Settings at any time. SiteShield requests release after the last timer ends.",
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        color = HardModalMuted
                                     )
                                 }
                             }
                         }
-                    }
-                }
 
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Slate50,
-                    border = BorderStroke(1.dp, Slate200),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(LucideIcons.Clock, null, tint = HardModalRose, modifier = Modifier.size(22.dp))
+                            Text(
+                                "How long do you want to lock it?",
+                                modifier = Modifier.weight(1f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = HardModalInk
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { useCustom = !useCustom },
+                                shape = CircleShape,
+                                color = HardModalPink
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(LucideIcons.Settings, null, tint = HardModalRose, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        if (useCustom) "Presets" else "Custom",
+                                        color = HardModalRose,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!useCustom) {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                HARD_BLOCK_DURATION_PRESETS.chunked(4).forEach { rowItems ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        rowItems.forEach { (mins, label) ->
+                                            val active = selectedMinutes == mins
+                                            Box(Modifier.weight(1f).height(46.dp)) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(15.dp),
+                                                    color = if (active) HardModalRose else Color.White.copy(alpha = 0.82f),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (active) HardModalRose else HardModalBorder
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clickable {
+                                                            selectedMinutes = mins
+                                                            useCustom = false
+                                                        }
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            label,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (active) Color.White else HardModalInk,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                                if (active) {
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .size(21.dp),
+                                                        shape = CircleShape,
+                                                        color = Color.White,
+                                                        border = BorderStroke(1.5.dp, HardModalRose)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Outlined.Check,
+                                                                null,
+                                                                tint = HardModalRose,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = customValue,
+                                    onValueChange = { input -> customValue = input.filter { it.isDigit() }.take(4) },
+                                    label = { Text("Time", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.width(90.dp)
+                                )
+                                listOf("Min", "Hrs", "Days").forEachIndexed { idx, unitLabel ->
+                                    val picked = customUnitIndex == idx
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (picked) HardModalRose else Color.White.copy(alpha = 0.82f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (picked) HardModalRose else HardModalBorder
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .clickable { customUnitIndex = idx }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                unitLabel,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (picked) Color.White else HardModalInk
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFF3F2F8).copy(alpha = 0.9f),
+                            border = BorderStroke(1.dp, HardModalBorder.copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Event, null, tint = HardModalMuted, modifier = Modifier.size(21.dp))
+                                    Text("Lock Duration", fontSize = 12.sp, color = HardModalMuted)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        endText,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = HardModalRose
+                                    )
+                                    Text(
+                                        "(${formatDurationHuman(effectiveMinutes)})",
+                                        fontSize = 11.sp,
+                                        color = HardModalMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { acknowledged = !acknowledged }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = acknowledged,
+                                onCheckedChange = { acknowledged = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = HardModalRose,
+                                    uncheckedColor = HardModalMuted
+                                )
+                            )
+                            Text(
+                                "I agree to uninstall protection and understand that the timer for ${target.label} cannot be shortened in SiteShield.",
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = HardModalMuted
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = if (effectiveMinutes > 0) "Lock (${formatDurationHuman(effectiveMinutes)})" else "Locked until",
-                            fontSize = 11.sp,
-                            color = Slate600
-                        )
-                        Text(endText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Slate900)
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(17.dp),
+                            border = BorderStroke(1.5.dp, HardModalRose.copy(alpha = 0.28f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = HardModalInk)
+                        ) {
+                            Text("Cancel", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                if (acknowledged && effectiveMinutes > 0) onConfirm(effectiveMinutes)
+                            },
+                            enabled = acknowledged && effectiveMinutes > 0,
+                            modifier = Modifier.weight(1f).height(54.dp),
+                            shape = RoundedCornerShape(17.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HardModalRose,
+                                contentColor = Color.White,
+                                disabledContainerColor = HardModalRose.copy(alpha = 0.48f),
+                                disabledContentColor = Color.White
+                            )
+                        ) {
+                            Icon(LucideIcons.Shield, null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                "Verify & Lock",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { acknowledged = !acknowledged }
-                ) {
-                    Checkbox(
-                        checked = acknowledged,
-                        onCheckedChange = { acknowledged = it }
-                    )
-                    Text(
-                        text = "I agree to uninstall protection and understand that the timer for ${target.label} cannot be shortened in SiteShield.",
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = Slate700
-                    )
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Slate600)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (acknowledged && effectiveMinutes > 0) {
-                        onConfirm(effectiveMinutes)
-                    }
-                },
-                enabled = acknowledged && effectiveMinutes > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = RedSolid, contentColor = Color.White),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Verify & Lock",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun HardBlockConfirmBackdrop(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(Color(0x45FFB3CA), Color(0x00FFB3CA)),
+                center = Offset(w * 0.94f, h * 0.02f),
+                radius = w * 0.58f
+            ),
+            radius = w * 0.58f,
+            center = Offset(w * 0.94f, h * 0.02f)
+        )
+        fun wave(start: Float, peak: Float, tint: Color) {
+            val path = Path().apply {
+                moveTo(0f, h * start)
+                cubicTo(w * 0.24f, h * (start - 0.035f), w * 0.43f, h * (peak + 0.03f), w * 0.64f, h * peak)
+                cubicTo(w * 0.8f, h * (peak - 0.025f), w * 0.88f, h * (start - 0.08f), w, h * (start - 0.12f))
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            drawPath(
+                path,
+                Brush.horizontalGradient(listOf(tint.copy(alpha = 0.02f), tint.copy(alpha = 0.36f)))
+            )
+        }
+        wave(0.98f, 0.93f, Color(0xFFFF8DA9))
+        wave(1.0f, 0.96f, Color(0xFFFF5A82))
+    }
 }
 
 @Composable
@@ -1511,7 +1555,13 @@ private fun PausedToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun CategoryPackRow(pack: BuiltInCategoryPack, state: PackState, open: () -> Unit) {
+private fun CategoryPackRow(
+    pack: BuiltInCategoryPack,
+    state: CategorySelection,
+    totalDomains: Int,
+    locked: Boolean,
+    open: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val icon = when (pack.id) {
         "adult" -> LucideIcons.Shield
@@ -1522,14 +1572,47 @@ private fun CategoryPackRow(pack: BuiltInCategoryPack, state: PackState, open: (
         "short_video" -> Icons.Outlined.Slideshow
         else -> Icons.Outlined.PlayCircle
     }
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 48.dp)
-        .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(20.dp), tint = colors.primary)
-        Spacer(Modifier.width(12.dp))
-        Text(pack.name, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Text(state.status, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            color = if (state.enabled == 0) colors.onSurfaceVariant else colors.primary)
-        Spacer(Modifier.width(5.dp))
+    val accent = when (pack.id) {
+        "adult" -> Color(0xFFE34063)
+        "gambling" -> Color(0xFFD78312)
+        "social" -> Color(0xFF6974CE)
+        "short_video" -> Color(0xFFE94D8C)
+        "gaming" -> Color(0xFF995FD4)
+        "shopping" -> Color(0xFFEA7338)
+        else -> Color(0xFF3685D8)
+    }
+    val badgeText = if (locked) "Locked" else state.statusBadge(totalDomains)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 60.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(36.dp).background(accent.copy(alpha = .14f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) { Icon(icon, null, Modifier.size(22.dp), tint = accent) }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = pack.name,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = badgeText,
+            modifier = Modifier
+                .widthIn(max = 175.dp)
+                .background(if (state.empty && !locked) Color.Transparent else colors.primary.copy(alpha = .1f), CircleShape)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (state.empty && !locked) colors.onSurfaceVariant else colors.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(4.dp))
         Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.primary)
     }
 }
@@ -3141,7 +3224,7 @@ private fun RuleRow(
 private val ruleIconCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64)
 
 @Composable
-private fun RuleIcon(label: String, pkg: String?) {
+internal fun RuleIcon(label: String, pkg: String?) {
     val pm = androidx.compose.ui.platform.LocalContext.current.packageManager
     val cached = remember(pkg) { pkg?.let { ruleIconCache.get(it) } }
     val icon = remember(pkg) { mutableStateOf(cached) }

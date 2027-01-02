@@ -16,8 +16,16 @@ internal fun protectionStatus(appReady: Boolean, browserReady: Boolean) = when {
     else -> ProtectionStatus.Paused
 }
 
+private val builtInPackDomains = BUILT_IN_PACKS.flatMap { it.domains }
+    .map { it.trim().lowercase() }
+    .toSet()
+private val builtInPackCategories = BUILT_IN_PACKS.map { it.category.lowercase() }.toSet()
+
 internal fun individualBlockedSites(sites: List<BlockedSiteEntity>): List<BlockedSiteEntity> =
-    sites.filterNot { it.category.equals("Adult", ignoreCase = true) }
+    sites.filterNot { site ->
+        site.domain.trim().lowercase() in builtInPackDomains ||
+            site.category.trim().lowercase() in builtInPackCategories
+    }
 
 // Round up so an active session never shows 00:00:00 in its last second.
 internal fun focusCountdown(remainingMs: Long): String =

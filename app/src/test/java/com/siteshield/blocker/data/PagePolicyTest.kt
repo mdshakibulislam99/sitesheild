@@ -25,4 +25,22 @@ class PagePolicyTest {
         assertEquals(setOf("Gaming"), allowed(schedules = listOf(active.copy(categoriesCsv = "Gaming,Video"))))
         assertTrue(allowed(schedules = listOf(active.copy(customDomainsCsv = "example.com"))).isEmpty())
     }
+
+    @Test fun togglingOnePageCategoryPreservesTheOthers() {
+        assertEquals(
+            setOf("Gaming", "Adult"),
+            pageCategoriesAfterToggle(setOf("Gaming"), "Adult", true)
+        )
+        assertEquals(
+            setOf("Gaming"),
+            pageCategoriesAfterToggle(setOf("Gaming", "Adult"), "Adult", false)
+        )
+    }
+
+    @Test fun selectedAdultCategoryAppliesToAnUnlistedHost() {
+        assertEquals(
+            setOf("Adult"),
+            pageCategoriesForVisit("unlisted.example", setOf("Adult"), emptyList(), null)
+        )
+    }
 }

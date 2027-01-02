@@ -12,7 +12,7 @@ Use JDK 17 or 21 and Android SDK 36. Set `ANDROID_HOME` or create a local `local
 
 The installable test build is at `app/build/outputs/apk/preview/app-preview.apk`. It uses release optimizations and the local Android debug certificate. It is intended for device testing. The release build accepts the three siteShieldRelease signing properties in app/build.gradle.kts. Keep signing files outside the project.
 
-To run on an emulator with an existing installation, verify that the signing certificates match before updating. An in-place update keeps the application ID, version 3 Room schema and preference keys from 1.1.1.
+To run on an emulator with an existing installation, verify that the signing certificates match before updating. An in-place update keeps the application ID and migrates the version 3 Room database to version 4, recording which rules belong to each category.
 
 ```sh
 adb install -r app/build/outputs/apk/preview/app-preview.apk
@@ -32,7 +32,7 @@ Android requires deactivation before uninstall. The owner can revoke this permis
 
 ## Rules and timing
 
-Turn Off pauses the group's enabled domains and URL filters. Active timed locks stay in place. With Protection Rules Guard enabled, Android must verify the owner before pausing rules. If verification is unavailable, use Open settings to configure an allowed verification method and retry.
+Turn Off pauses the group's domains, apps and URL filters and clears its AI selection. Active timed locks stay in place. With Protection Rules Guard enabled, Android must verify the owner before pausing rules. If verification is unavailable, use Open settings to configure an allowed verification method and retry.
 
 An overnight schedule starts on the selected weekday and continues into the next morning. For example, Friday 22:30–07:00 includes Saturday through 07:00. Both the timeline and blocker include the end minute.
 
@@ -40,7 +40,11 @@ The first usage check on a new local date resets daily counters. The periodic wo
 
 ## Offline page detection
 
-Under Blocklist, open **Offline page detection** below the protection packs. Choose categories and save. This feature starts off and works independently of the domain packs. Existing URL keywords, including keywords installed by packs, can still block a single match. A configured domain that passes local rules stays open, including when paused or within a daily allowance.
+In **Blocklist → Categories**, choose a category and select Websites, Apps or Both. Review the selection before saving. App suggestions match known installed package IDs. Add missing apps with **Choose other installed apps**. Blocking an app covers the entire app. Turning a category off preserves independent rules. The Websites, Apps and Keywords tabs manage individual rules.
+
+URL keywords can be selected separately inside a category. Existing keywords from older versions remain independent because their origin was not recorded. Review them under **Keywords** after upgrading.
+
+Open **Offline AI blocking** below the categories or switch on **Detect unlisted websites with AI** in a category and save. Adult AI needs fresh confirmation after upgrading from a version that could enable it automatically. This feature starts off and works independently of the domain packs. Existing URL keywords, including keywords installed by packs, can still block a single match. A configured domain that passes local rules stays open, including when paused or within a daily allowance.
 
 For unlisted sites the browser guard checks visible English text inside a web document exposed by Android Accessibility. It requires a matching title or heading, a separate category detail, and an enabled clickable action. A quantized MiniLM encoder and a trained SiteShield classification head score the page locally. See the [model notes](ml/README.md) for training, evaluation and limitations. Unfamiliar titles need additional independent detail and a separate title score. Missing, conflicting or changing evidence leaves the page open. The page can appear during the check.
 

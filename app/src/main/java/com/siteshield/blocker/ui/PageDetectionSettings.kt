@@ -8,27 +8,33 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.siteshield.blocker.accessibility.PageClassifier
-import com.siteshield.blocker.data.EnginePrefs
 
 @Composable
-internal fun PageDetectionSettings(protectChange: (() -> Unit) -> Unit) {
-    val context = LocalContext.current
-    var selected by remember { mutableStateOf(EnginePrefs.pageCategories(context)) }
+internal fun PageDetectionSettings(
+    selected: Set<String>,
+    onSave: (Set<String>) -> Unit,
+    protectChange: (() -> Unit) -> Unit,
+    locked: Set<String>
+) {
     var editing by remember { mutableStateOf(false) }
+    var draft by remember(selected) { mutableStateOf(selected) }
     ListItem(
-        headlineContent = { Text("Offline page detection") },
-        supportingContent = { Text(if (selected.isEmpty()) "Off · Check unlisted sites" else selected.joinToString()) },
+        headlineContent = { Text("Offline AI blocking") },
+        supportingContent = {
+            Text(if (selected.isEmpty()) "Off · Unlisted pages are not category-checked" else selected.joinToString())
+        },
         trailingContent = { Text("Edit", color = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.clickable { editing = true }
+        modifier = Modifier.clickable {
+            draft = selected
+            editing = true
+        }
     )
     if (!editing) return
-    var draft by remember { mutableStateOf(selected) }
     AlertDialog(
         onDismissRequest = { editing = false },
-        title = { Text("Offline page detection") },
+        title = { Text("Offline AI blocking") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("On unlisted sites, an offline AI model uses visible English titles, labels and buttons provided by Accessibility. Page text stays in memory on this device. Blocked domains appear in history.")
@@ -37,7 +43,7 @@ internal fun PageDetectionSettings(protectChange: (() -> Unit) -> Unit) {
                 PageClassifier.categories.forEach { category ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(category, Modifier.weight(1f))
-                        Switch(category in draft, { draft = if (it) draft + category else draft - category })
+                        Switch(category in draft, { draft = if (it) draft + category else draft - category }, enabled = category !in locked)
                     }
                 }
             }
@@ -46,8 +52,7 @@ internal fun PageDetectionSettings(protectChange: (() -> Unit) -> Unit) {
             TextButton(onClick = {
                 val updated = draft
                 val save = {
-                    EnginePrefs.setPageCategories(context, updated)
-                    selected = updated
+                    onSave(updated)
                     editing = false
                 }
                 if (updated.containsAll(selected)) save() else protectChange(save)

@@ -19,7 +19,8 @@ data class BlockedSiteEntity(
     val dailyLimitMinutes: Int = 0, // 0 = full block; >0 = daily allowance in minutes
     val usedMinutesToday: Int = 0,
     val blockedHits: Long = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val packOwner: String? = null
 )
 
 @Entity(
@@ -36,7 +37,8 @@ data class BlockedAppEntity(
     val hardBlockUntilMs: Long = 0L, // epoch ms; while > now, cannot pause, edit, or delete
     val dailyLimitMinutes: Int = 0,
     val usedMinutesToday: Int = 0,
-    val blockedLaunches: Long = 0
+    val blockedLaunches: Long = 0,
+    val packOwner: String? = null
 )
 
 @Entity(
@@ -48,7 +50,9 @@ data class BlockedKeywordEntity(
     val keyword: String,
     val enabled: Boolean = true,
     val forceLocked: Boolean = false,
-    val matchedHits: Long = 0
+    val matchedHits: Long = 0,
+    val packOwner: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val hardBlockUntilMs: Long = 0L
 )
 
 @Entity(tableName = "schedule_rules")

@@ -2,6 +2,12 @@ package com.siteshield.blocker.data
 
 import android.content.Context
 
+internal fun pageCategoriesAfterToggle(
+    selected: Set<String>,
+    category: String,
+    enabled: Boolean
+): Set<String> = if (enabled) selected + category else selected - category
+
 data class EngineConfigSnapshot(
     val startOnBoot: Boolean,
     val scheduleOnlyMode: Boolean,
@@ -19,15 +25,21 @@ object EnginePrefs {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_FOCUS_SESSION_UNTIL = "focus_session_until_ms"
+    private const val KEY_PAGE_CATEGORIES = "page_categories"
+    private const val KEY_AI_OPT_IN = "explicit_page_categories"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun pageCategories(context: Context): Set<String> =
-        prefs(context).getStringSet("page_categories", emptySet()).orEmpty().toSet()
+        prefs(context).let { prefs ->
+            // v1.2.4 silently selected Adult. Require fresh consent for that category.
+            prefs.getStringSet(KEY_AI_OPT_IN, null)?.toSet()
+                ?: (prefs.getStringSet(KEY_PAGE_CATEGORIES, emptySet()).orEmpty() - "Adult")
+        }
 
     fun setPageCategories(context: Context, categories: Set<String>) {
-        prefs(context).edit().putStringSet("page_categories", categories).apply()
+        prefs(context).edit().putStringSet(KEY_AI_OPT_IN, categories).apply()
     }
 
     fun getSnapshot(context: Context): EngineConfigSnapshot = EngineConfigSnapshot(

@@ -3,6 +3,7 @@ package com.siteshield.blocker.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.siteshield.blocker.data.CategorySelection
 import com.siteshield.blocker.data.AppDatabase
 import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockedKeywordEntity
@@ -40,7 +41,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _engineConfig = MutableStateFlow(EnginePrefs.getSnapshot(application))
     val engineConfig: StateFlow<EngineConfigSnapshot> = _engineConfig.asStateFlow()
 
-    // The app picker is the only subscriber. No package scan on launch or during setup.
+    // The app picker and category editor subscribe on demand. No package scan on launch or during setup.
     val installedApps: StateFlow<List<InstalledAppInfo>?> = flow {
         emit(InstalledAppsProvider.loadLaunchableApps(getApplication()))
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -194,31 +195,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleCategoryPack(
-        domains: List<String>,
-        category: String,
-        keywordsToAdd: List<String>,
-        enable: Boolean
-    ) {
+    internal fun applyCategory(selection: CategorySelection, minutes: Int?, done: (Boolean) -> Unit) {
         viewModelScope.launch {
-            repository.toggleCategoryPack(getApplication(), domains, category, keywordsToAdd, enable)
-        }
-    }
-
-    fun activateCategoryPackHardBlock(
-        domains: List<String>,
-        category: String,
-        keywordsToAdd: List<String>,
-        durationMinutes: Int
-    ) {
-        viewModelScope.launch {
-            repository.toggleCategoryPack(getApplication(), domains, category, keywordsToAdd, true, durationMinutes)
-        }
-    }
-
-    fun togglePackDomain(domain: String, category: String) {
-        viewModelScope.launch {
-            repository.togglePackDomain(getApplication(), domain, category)
+            try {
+                repository.applyCategory(getApplication(), selection, minutes)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                done(false)
+                return@launch
+            }
+            done(true)
         }
     }
 

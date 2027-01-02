@@ -59,10 +59,11 @@ internal data class PackState(
 ) {
     val enabled get() = enabledDomains + enabledKeywords
     val allOn get() = enabled == total
+    val isOff get() = enabled == 0
     val canTurnOff get() = enabled > lockedCount && hardUntil == 0L
     val status get() = when {
         hardUntil > 0 -> "Locked"
-        enabled == 0 -> "Off"
+        isOff -> "Off"
         allOn -> "On"
         else -> "$enabled of $total"
     }

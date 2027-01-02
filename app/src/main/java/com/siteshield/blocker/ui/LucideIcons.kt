@@ -337,6 +337,29 @@ internal object LucideIcons {
             moveTo(12f, 5f); lineToRelative(7f, 7f); lineToRelative(-7f, 7f)
         }
     }
+
+    val Info: ImageVector by lazy {
+        lucideIcon("LucideInfo") {
+            circle(12f, 12f, 10f)
+            moveTo(12f, 16f); verticalLineTo(12f)
+            moveTo(12f, 8f); horizontalLineToRelative(0.01f)
+        }
+    }
+
+    val AlertTriangle: ImageVector by lazy {
+        lucideIcon("LucideAlertTriangle") {
+            moveTo(10.29f, 3.86f)
+            lineTo(1.82f, 18f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 3.53f, 21f)
+            horizontalLineTo(20.47f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 22.18f, 18f)
+            lineTo(13.71f, 3.86f)
+            arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 10.29f, 3.86f)
+            close()
+            moveTo(12f, 9f); verticalLineTo(13f)
+            moveTo(12f, 17f); horizontalLineToRelative(0.01f)
+        }
+    }
 }
 
 private inline fun lucideIcon(name: String, block: PathBuilder.() -> Unit): ImageVector {

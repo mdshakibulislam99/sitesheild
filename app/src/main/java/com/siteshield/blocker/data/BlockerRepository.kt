@@ -86,7 +86,7 @@ class BlockerRepository(private val database: AppDatabase) {
     suspend fun addSite(rawDomain: String, category: String = "Custom", includeSubdomains: Boolean = true): Boolean {
         val clean = normalizeDomain(rawDomain)
         if (clean.isBlank() || !clean.contains(".")) return false
-        dao.insertSite(
+        val inserted = dao.insertSite(
             BlockedSiteEntity(
                 domain = clean,
                 category = category,
@@ -94,12 +94,13 @@ class BlockerRepository(private val database: AppDatabase) {
                 includeSubdomains = includeSubdomains
             )
         )
+        if (inserted == -1L) dao.enableIndividualSite(clean)
         return true
     }
 
     suspend fun toggleSite(site: BlockedSiteEntity) {
         if (site.hardBlockUntilMs > System.currentTimeMillis()) return
-        dao.updateSite(site.copy(enabled = !site.enabled))
+        dao.updateSite(site.copy(enabled = !site.enabled, packOwner = null))
     }
 
     suspend fun toggleSiteForceLock(site: BlockedSiteEntity) {
@@ -150,7 +151,7 @@ class BlockerRepository(private val database: AppDatabase) {
 
     suspend fun toggleApp(app: BlockedAppEntity) {
         if (app.hardBlockUntilMs > System.currentTimeMillis()) return
-        dao.updateApp(app.copy(enabled = !app.enabled))
+        dao.updateApp(app.copy(enabled = !app.enabled, packOwner = null))
     }
 
     suspend fun toggleAppForceLock(app: BlockedAppEntity) {
@@ -189,58 +190,68 @@ class BlockerRepository(private val database: AppDatabase) {
     suspend fun addKeyword(rawKeyword: String) {
         val clean = rawKeyword.trim().lowercase()
         if (clean.length < 2) return
-        dao.insertKeyword(BlockedKeywordEntity(keyword = clean, enabled = true))
+        if (dao.insertKeyword(BlockedKeywordEntity(keyword = clean)) == -1L) {
+            dao.enableIndividualKeyword(clean)
+        }
     }
 
     suspend fun toggleKeyword(keyword: BlockedKeywordEntity) {
-        dao.updateKeyword(keyword.copy(enabled = !keyword.enabled))
+        if (keyword.hardBlockUntilMs > System.currentTimeMillis()) return
+        dao.updateKeyword(keyword.copy(enabled = !keyword.enabled, packOwner = null))
     }
 
     suspend fun removeKeyword(keyword: BlockedKeywordEntity) {
+        if (keyword.hardBlockUntilMs > System.currentTimeMillis()) return
         dao.deleteKeyword(keyword)
     }
 
-    suspend fun toggleCategoryPack(
-        context: Context,
-        domains: List<String>,
-        category: String,
-        keywordsToAdd: List<String>,
-        enable: Boolean,
-        hardMinutes: Int? = null
-    ) = database.withTransaction {
+    internal suspend fun applyCategory(context: Context, selection: CategorySelection, minutes: Int?) {
         val now = System.currentTimeMillis()
-        val changes = packChanges(
-            domains.map(::normalizeDomain).filter { it.isNotBlank() }, category,
-            keywordsToAdd.map { it.trim().lowercase() }.filter { it.length >= 2 },
-            dao.getAllSitesOnce().associateBy { it.domain.lowercase() },
-            dao.getAllKeywordsOnce().associateBy { it.keyword.lowercase() },
-            enable, now, ForceModePrefs.isForceModeActive(context),
-            hardMinutes?.let { now + it.coerceIn(1, ForceModePrefs.MAX_LOCK_MINUTES) * 60_000L }
-        )
-        val (insertSites, updateSites) = changes.sites.partition { it.id == 0L }
-        val (insertKeywords, updateKeywords) = changes.keywords.partition { it.id == 0L }
-        if (insertSites.isNotEmpty()) dao.insertAllSites(insertSites)
-        if (updateSites.isNotEmpty()) dao.updateAllSites(updateSites)
-        if (insertKeywords.isNotEmpty()) dao.insertAllKeywords(insertKeywords)
-        if (updateKeywords.isNotEmpty()) dao.updateAllKeywords(updateKeywords)
-    }
-
-    suspend fun togglePackDomain(context: Context, rawDomain: String, category: String) {
-        val clean = normalizeDomain(rawDomain)
-        if (clean.isBlank()) return
+        val until = minutes?.let { now + it.coerceIn(1, ForceModePrefs.MAX_LOCK_MINUTES) * 60_000L }
+        val group = selection.category
         database.withTransaction {
-            val existing = dao.getAllSitesOnce().find { it.domain.equals(clean, ignoreCase = true) }
-            if (existing == null) {
-                dao.insertSite(BlockedSiteEntity(domain = clean, category = category))
-            } else {
-                val now = System.currentTimeMillis()
-                if (existing.hardBlockUntilMs > now) return@withTransaction
-                if (existing.enabled && !existing.canPause(now, ForceModePrefs.isForceModeActive(context))) {
-                    return@withTransaction
-                }
-                dao.updateSite(existing.copy(enabled = !existing.enabled))
+            val sites = dao.getAllSitesOnce()
+            val apps = dao.getAllAppsOnce()
+            val keywords = dao.getAllKeywordsOnce()
+            val force = ForceModePrefs.isForceModeActive(context)
+            fun locked(owner: String?, deadline: Long, protected: Boolean) =
+                owner == group && (deadline > now || (force && protected))
+            check(sites.none { locked(it.packOwner, it.hardBlockUntilMs, it.forceLocked) } &&
+                apps.none { locked(it.packOwner, it.hardBlockUntilMs, it.forceLocked) } &&
+                keywords.none { locked(it.packOwner, it.hardBlockUntilMs, it.forceLocked) })
+
+            val changedSites = categoryChanges(sites, selection.domains, group,
+                { it.domain }, { it.packOwner }, { it.enabled },
+                { BlockedSiteEntity(domain = it, category = group) }) { row, on ->
+                val next = row.copy(enabled = on, packOwner = group.takeIf { on })
+                if (on && until != null) next.copy(hardBlockUntilMs = until, forceLocked = true,
+                    dailyLimitMinutes = 0, usedMinutesToday = 0) else next
             }
+            dao.insertAllSites(changedSites.filter { it.id == 0L })
+            dao.updateAllSites(changedSites.filter { it.id != 0L })
+
+            categoryChanges(apps, selection.apps.keys, group,
+                { it.packageName }, { it.packOwner }, { it.enabled },
+                { BlockedAppEntity(name = selection.apps.getValue(it), packageName = it, category = group) }
+            ) { row, on ->
+                val next = row.copy(enabled = on, packOwner = group.takeIf { on })
+                if (on && until != null) next.copy(hardBlockUntilMs = until, forceLocked = true,
+                    dailyLimitMinutes = 0, usedMinutesToday = 0) else next
+            }.forEach { if (it.id == 0L) dao.insertApp(it) else dao.updateApp(it) }
+
+            val changedKeywords = categoryChanges(keywords, selection.keywords, group,
+                { it.keyword }, { it.packOwner }, { it.enabled },
+                { BlockedKeywordEntity(keyword = it) }) { row, on ->
+                row.copy(enabled = on, packOwner = group.takeIf { on },
+                    hardBlockUntilMs = if (on && until != null) until else row.hardBlockUntilMs,
+                    forceLocked = row.forceLocked || (on && until != null))
+            }
+            dao.insertAllKeywords(changedKeywords.filter { it.id == 0L })
+            dao.updateAllKeywords(changedKeywords.filter { it.id != 0L })
         }
+        if (until != null) ForceModePrefs.registerHardBlockLockUntil(context, until)
+        EnginePrefs.setPageCategories(context,
+            pageCategoriesAfterToggle(EnginePrefs.pageCategories(context), group, selection.ai))
     }
 
     suspend fun addSchedule(
@@ -362,20 +373,22 @@ class BlockerRepository(private val database: AppDatabase) {
         // timed rule before a keyword can hide the countdown on the block screen.
         val candidates = candidatesFor(host)
         activeHardRule(host, candidates, nowMs)?.let { return it }
-        if (!keywordChecksActive(scheduleOnlyMode, focusSessionActive, activeSchedules)) return null
+        val checkKeywords = keywordChecksActive(scheduleOnlyMode, focusSessionActive, activeSchedules)
 
         val enabledKeywords = dao.getEnabledKeywords()
         for (kw in enabledKeywords) {
+            if (!checkKeywords && kw.hardBlockUntilMs <= nowMs) continue
             val needle = kw.keyword.trim().lowercase()
             if (needle.isNotBlank() && (rawLower.contains(needle) || host.contains(needle))) {
                 return BlockedSiteEntity(
                     domain = "keyword:${kw.keyword}",
                     category = "Keyword",
-                    forceLocked = kw.forceLocked
+                    hardBlockUntilMs = kw.hardBlockUntilMs, forceLocked = kw.forceLocked
                 )
             }
         }
 
+        if (!checkKeywords) return null
         // 2. Check domain & subdomain rules with timed Hard Block & daily allowance enforcement
         for (site in candidates) {
             val rule = site.domain.lowercase().removePrefix("www.")

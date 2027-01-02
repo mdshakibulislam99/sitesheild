@@ -31,6 +31,9 @@ interface BlockedSiteDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllSites(sites: List<BlockedSiteEntity>)
 
+    @Query("UPDATE blocked_sites SET enabled = 1, packOwner = NULL WHERE domain = :domain AND enabled = 0")
+    suspend fun enableIndividualSite(domain: String)
+
     @Update
     suspend fun updateSite(site: BlockedSiteEntity)
 
@@ -44,6 +47,9 @@ interface BlockedSiteDao {
     suspend fun incrementHitCount(domain: String)
 
     // Native Android Apps
+    @Query("SELECT * FROM blocked_apps")
+    suspend fun getAllAppsOnce(): List<BlockedAppEntity>
+
     @Query("SELECT * FROM blocked_apps ORDER BY name ASC")
     fun observeAllApps(): Flow<List<BlockedAppEntity>>
 
@@ -89,6 +95,9 @@ interface BlockedSiteDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllKeywords(keywords: List<BlockedKeywordEntity>)
+
+    @Query("UPDATE blocked_keywords SET enabled = 1, packOwner = NULL WHERE keyword = :keyword AND enabled = 0")
+    suspend fun enableIndividualKeyword(keyword: String)
 
     @Update
     suspend fun updateKeyword(keyword: BlockedKeywordEntity)

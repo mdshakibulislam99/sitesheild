@@ -19,11 +19,16 @@ class DashboardStateTest {
         assertEquals(ProtectionStatus.Protected, protectionStatus(true, true))
     }
 
-    @Test fun adultSitesAreShownInsideTheirGroupInsteadOfTheIndividualList() {
-        val adultSite = BlockedSiteEntity(domain = "adult.example", category = "Adult")
+    @Test fun builtInPackSitesAreGroupedAndDoNotAppearInTheIndividualList() {
+        val groupedSites = BUILT_IN_PACKS.flatMap { pack ->
+            listOf(
+                BlockedSiteEntity(domain = pack.domains.first(), category = "Custom"),
+                BlockedSiteEntity(domain = "${pack.id}.custom.example", category = pack.category)
+            )
+        }
         val customSite = BlockedSiteEntity(domain = "custom.example", category = "Custom")
 
-        assertEquals(listOf(customSite), individualBlockedSites(listOf(adultSite, customSite)))
+        assertEquals(listOf(customSite), individualBlockedSites(groupedSites + customSite))
     }
 
     @Test fun countdownShowsTheLastFractionOfASecondAndStopsAtZero() {
