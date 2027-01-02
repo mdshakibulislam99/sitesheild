@@ -28,8 +28,8 @@ android {
         applicationId = "com.siteshield.blocker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.1.12"
+        versionCode = 15
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -90,6 +90,8 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
     testImplementation("junit:junit:4.13.2")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)

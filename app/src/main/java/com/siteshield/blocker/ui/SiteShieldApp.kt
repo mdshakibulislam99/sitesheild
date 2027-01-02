@@ -1,5 +1,7 @@
 package com.siteshield.blocker.ui
 
+import com.siteshield.blocker.data.scheduleMinute
+
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +49,8 @@ import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockedKeywordEntity
 import com.siteshield.blocker.data.BlockedSiteEntity
 import com.siteshield.blocker.data.EngineConfigSnapshot
+import com.siteshield.blocker.data.packState
+import com.siteshield.blocker.data.PackState
 import com.siteshield.blocker.data.ScheduleRuleEntity
 import com.siteshield.blocker.usage.InstalledAppInfo
 import java.text.SimpleDateFormat
@@ -107,118 +111,6 @@ private val Amber50: Color
     @Composable get() = if (IsDarkTheme) Color(0xFF2B200B) else Color(0xFFFFFBEB)
 private val Emerald700: Color
     @Composable get() = if (IsDarkTheme) Color(0xFF34D399) else Color(0xFF047857)
-
-private data class BuiltInCategoryPack(
-    val id: String,
-    val name: String,
-    val category: String,
-    val group: String, // "protection" or "distractions"
-    val description: String,
-    val scopeNote: String,
-    val domains: List<String>,
-    val keywords: List<String> = emptyList()
-)
-
-private val BUILT_IN_PACKS = listOf(
-    BuiltInCategoryPack(
-        id = "adult",
-        name = "Adult content",
-        category = "Adult",
-        group = "protection",
-        description = "Porn, adult video portals, live cams & explicit keywords.",
-        scopeNote = "Independent · Social media and everyday browsing stay open",
-        domains = listOf(
-            "pornhub.com", "xvideos.com", "xnxx.com", "xhamster.com", "redtube.com",
-            "youporn.com", "onlyfans.com", "chaturbate.com", "spankbang.com", "stripchat.com",
-            "brazzers.com", "tube8.com", "eporner.com", "xtube.com", "livejasmin.com",
-            "cam4.com", "bongacams.com", "myfreecams.com", "tnaflix.com", "drtuber.com",
-            "beeg.com", "txxx.com", "hclips.com", "vporn.com"
-        ),
-        keywords = listOf("porn", "xxx", "nsfw", "hentai", "xvideo", "redtube", "chaturbate", "camgirl")
-    ),
-    BuiltInCategoryPack(
-        id = "gambling",
-        name = "Gambling",
-        category = "Gambling",
-        group = "protection",
-        description = "Online casinos, sportsbooks, poker & betting networks.",
-        scopeNote = "Independent · Targets gambling and betting websites only",
-        domains = listOf(
-            "bet365.com", "draftkings.com", "fanduel.com", "stake.com", "pokerstars.com",
-            "betway.com", "888casino.com", "1xbet.com", "williamhill.com", "betmgm.com",
-            "caesars.com", "bovada.lv", "unibet.com", "ladbrokes.com", "paddypower.com",
-            "betfair.com", "bwin.com", "22bet.com", "parimatch.com", "roobet.com"
-        ),
-        keywords = listOf("casino", "betting", "sportsbook", "roulette", "blackjack", "slots", "wager")
-    ),
-    BuiltInCategoryPack(
-        id = "social",
-        name = "Social media",
-        category = "Social",
-        group = "distractions",
-        description = "Social feeds, timelines, forums & image boards.",
-        scopeNote = "Separate option · Toggle without touching Adult or Gambling",
-        domains = listOf(
-            "instagram.com", "facebook.com", "x.com", "twitter.com",
-            "snapchat.com", "threads.net", "reddit.com", "pinterest.com",
-            "tumblr.com", "bsky.app", "mastodon.social", "quora.com",
-            "9gag.com", "imgur.com", "weibo.com", "vk.com"
-        )
-    ),
-    BuiltInCategoryPack(
-        id = "short_video",
-        name = "Short Video",
-        category = "Short Video",
-        group = "distractions",
-        description = "TikTok, vertical short-video feeds, Reels & Shorts.",
-        scopeNote = "Separate option · Keeps regular social sites independent",
-        domains = listOf(
-            "tiktok.com", "kwai.com", "likee.video", "triller.co",
-            "mojapp.in", "josh.in", "sharechat.com", "douyin.com",
-            "clapperapp.com", "rednote.com"
-        ),
-        keywords = listOf("shorts", "reels", "tiktok", "fyp", "foryou")
-    ),
-    BuiltInCategoryPack(
-        id = "video",
-        name = "Video & Streaming",
-        category = "Video",
-        group = "distractions",
-        description = "Long-form video platforms, anime & TV streaming.",
-        scopeNote = "Separate option · Independent from Short Video & Social Media",
-        domains = listOf(
-            "youtube.com", "netflix.com", "hulu.com", "disneyplus.com", "primevideo.com",
-            "vimeo.com", "max.com", "peacocktv.com", "paramountplus.com", "crunchyroll.com",
-            "dailymotion.com", "pluto.tv", "tubitv.com", "rumble.com"
-        )
-    ),
-    BuiltInCategoryPack(
-        id = "gaming",
-        name = "Gaming & Streams",
-        category = "Gaming",
-        group = "distractions",
-        description = "Live game streams, storefronts & browser game hubs.",
-        scopeNote = "Separate option · Targets gaming portals only",
-        domains = listOf(
-            "twitch.tv", "steampowered.com", "ign.com", "poki.com", "chess.com",
-            "kick.com", "roblox.com", "crazygames.com", "miniclip.com", "epicgames.com",
-            "lichess.org", "kongregate.com", "itch.io", "gamespot.com"
-        )
-    ),
-    BuiltInCategoryPack(
-        id = "shopping",
-        name = "Online Shopping",
-        category = "Shopping",
-        group = "distractions",
-        description = "Global retail marketplaces, fast fashion & e-commerce.",
-        scopeNote = "Separate option · Targets shopping marketplaces only",
-        domains = listOf(
-            "amazon.com", "ebay.com", "temu.com", "aliexpress.com", "shein.com",
-            "etsy.com", "walmart.com", "target.com", "bestbuy.com", "flipkart.com",
-            "shopee.com", "wish.com", "asos.com", "zara.com"
-        )
-    )
-)
 
 private val DAY_LABELS = listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa")
 private val LIMIT_PRESETS = listOf(
@@ -382,6 +274,7 @@ fun SiteShieldApp(
                         onOpenHardMode = onHardMode
                     )
                     1 -> BlocklistTab(
+                        protectPageChange = onProtectedChange,
                         sites = sites,
                         apps = apps,
                         installedApps = viewModel.installedApps,
@@ -390,12 +283,7 @@ fun SiteShieldApp(
                         timedLocks = timedLocks,
                         domainInput = newDomainInput,
                         onDomainInputChange = { newDomainInput = it },
-                        onAddDomain = {
-                            if (newDomainInput.isNotBlank()) {
-                                viewModel.addDomain(newDomainInput)
-                                newDomainInput = ""
-                            }
-                        },
+                        onAddDomain = { domain, category -> viewModel.addDomain(domain, category) },
                         onToggleSite = { rule ->
                             if (rule.enabled) onProtectedChange { viewModel.toggleSite(rule) }
                             else viewModel.toggleSite(rule)
@@ -533,11 +421,13 @@ private data class HardBlockTargetUi(
     val sublabel: String,
     val site: BlockedSiteEntity? = null,
     val app: BlockedAppEntity? = null,
-    val pack: BuiltInCategoryPack? = null
+    val pack: BuiltInCategoryPack? = null,
+    val packDomains: List<String>? = null
 )
 
 @Composable
 private fun BlocklistTab(
+    protectPageChange: (() -> Unit) -> Unit,
     sites: List<BlockedSiteEntity>,
     apps: List<BlockedAppEntity>,
     installedApps: StateFlow<List<InstalledAppInfo>?>,
@@ -546,7 +436,7 @@ private fun BlocklistTab(
     timedLocks: List<ActiveLock>,
     domainInput: String,
     onDomainInputChange: (String) -> Unit,
-    onAddDomain: () -> Unit,
+    onAddDomain: (String, String) -> Unit,
     onToggleSite: (BlockedSiteEntity) -> Unit,
     onVerifyFingerprintForHardBlock: (String, Int, () -> Unit, (String) -> Unit) -> Unit,
     onActivateSiteHardBlock: (BlockedSiteEntity, Int) -> Unit,
@@ -580,6 +470,7 @@ private fun BlocklistTab(
     var hardBlockTarget by remember { mutableStateOf<HardBlockTargetUi?>(null) }
     var editingRule by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (isApp, entityId)
     var lockedNotice by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val filtersByName = remember(keywords) { keywords.associateBy { it.keyword.lowercase() } }
     var infoPack by remember { mutableStateOf<BuiltInCategoryPack?>(null) }
 
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -589,9 +480,9 @@ private fun BlocklistTab(
 
     var showPaused by rememberSaveable(subTab) { mutableStateOf(false) }
     val counts = listOf(
-        sites.count { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) },
-        apps.count { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) },
-        keywords.count { it.enabled || (forceModeActive && it.forceLocked) }
+        sites.count { it.enabled || it.hardBlockUntilMs > nowMs },
+        apps.count { it.enabled || it.hardBlockUntilMs > nowMs },
+        keywords.count { it.enabled }
     )
     Column(Modifier.fillMaxSize()) {
         if (!picker) {
@@ -700,7 +591,7 @@ private fun BlocklistTab(
         val visibleSites = remember(sites, search, subTab) {
             when {
                 subTab != 0 -> emptyList()
-                search.isEmpty() -> sites
+                search.isEmpty() -> individualBlockedSites(sites)
                 else -> sites.filter { it.domain.contains(search, true) }
             }
         }
@@ -746,17 +637,24 @@ private fun BlocklistTab(
                                     packs.forEachIndexed { index, pack ->
                                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp),
                                             color = colors.outlineVariant)
-                                        val rules = pack.domains.mapNotNull { siteByDomain[it.lowercase()] }
-                                        val enabled = rules.count { it.enabled || it.hardBlockUntilMs > nowMs }
-                                        val locked = rules.count { it.hardBlockUntilMs > nowMs } == pack.domains.size
-                                        CategoryPackRow(pack, enabled, locked) { infoPack = pack }
+                                        val packDomains = (pack.domains + sites
+                                            .filter { it.category.equals(pack.category, ignoreCase = true) }
+                                            .map { it.domain })
+                                            .distinctBy { it.lowercase() }
+                                        val state = packState(packDomains, pack.keywords, siteByDomain,
+                                            filtersByName, nowMs, forceModeActive)
+                                        CategoryPackRow(pack, state) { infoPack = pack }
                                     }
                                 }
                             }
                         }
                     }
 
-                    val (activeSites, pausedSites) = visibleSites.partition { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
+                    if (siteSearch.isBlank()) {
+                        item("page_detection") { PageDetectionSettings(protectPageChange) }
+                    }
+
+                    val (activeSites, pausedSites) = visibleSites.partition { it.enabled || it.hardBlockUntilMs > nowMs }
 
                     if (activeSites.isNotEmpty()) {
                         blocklistSectionItems(
@@ -767,7 +665,7 @@ private fun BlocklistTab(
                         ) { site ->
                             RuleRow(
                                 site.domain, null, site.category, site.enabled, site.dailyLimitMinutes,
-                                site.usedMinutesToday, site.hardBlockUntilMs, forceModeActive && site.forceLocked,
+                                site.usedMinutesToday, site.hardBlockUntilMs, forceModeActive && site.enabled && site.forceLocked,
                                 { onToggleSite(site) }, { editingRule = false to site.id },
                                 { pendingRemoval = site.domain to { onDeleteSite(site) } }
                             )
@@ -787,7 +685,7 @@ private fun BlocklistTab(
                         ) { site ->
                             RuleRow(
                                 site.domain, null, site.category, site.enabled, site.dailyLimitMinutes,
-                                site.usedMinutesToday, site.hardBlockUntilMs, forceModeActive && site.forceLocked,
+                                site.usedMinutesToday, site.hardBlockUntilMs, forceModeActive && site.enabled && site.forceLocked,
                                 { onToggleSite(site) }, { editingRule = false to site.id },
                                 { pendingRemoval = site.domain to { onDeleteSite(site) } }
                             )
@@ -821,13 +719,13 @@ private fun BlocklistTab(
                             RuleRow(
                                 info.name, info.packageName, info.packageName, existing?.enabled == true,
                                 0, 0, existing?.hardBlockUntilMs ?: 0L,
-                                forceModeActive && existing?.forceLocked == true,
+                                forceModeActive && existing?.enabled == true && existing.forceLocked,
                                 toggle, toggle, null
                             )
                         }
                     }
                 } else if (subTab == 1) {
-                    val (activeApps, pausedApps) = visibleApps.partition { it.enabled || it.hardBlockUntilMs > nowMs || (forceModeActive && it.forceLocked) }
+                    val (activeApps, pausedApps) = visibleApps.partition { it.enabled || it.hardBlockUntilMs > nowMs }
                     if (activeApps.isNotEmpty()) {
                         blocklistSectionItems(
                             sectionKey = "active_apps",
@@ -837,7 +735,7 @@ private fun BlocklistTab(
                         ) { app ->
                             RuleRow(
                                 app.name, app.packageName, app.category, app.enabled, app.dailyLimitMinutes,
-                                app.usedMinutesToday, app.hardBlockUntilMs, forceModeActive && app.forceLocked,
+                                app.usedMinutesToday, app.hardBlockUntilMs, forceModeActive && app.enabled && app.forceLocked,
                                 { onToggleApp(app) }, { editingRule = true to app.id },
                                 { pendingRemoval = app.name to { onDeleteApp(app) } }
                             )
@@ -857,14 +755,14 @@ private fun BlocklistTab(
                         ) { app ->
                             RuleRow(
                                 app.name, app.packageName, app.category, app.enabled, app.dailyLimitMinutes,
-                                app.usedMinutesToday, app.hardBlockUntilMs, forceModeActive && app.forceLocked,
+                                app.usedMinutesToday, app.hardBlockUntilMs, forceModeActive && app.enabled && app.forceLocked,
                                 { onToggleApp(app) }, { editingRule = true to app.id },
                                 { pendingRemoval = app.name to { onDeleteApp(app) } }
                             )
                         }
                     }
                 } else {
-                    val (activeFilters, pausedFilters) = visibleFilters.partition { it.enabled || (forceModeActive && it.forceLocked) }
+                    val (activeFilters, pausedFilters) = visibleFilters.partition { it.enabled }
                     if (activeFilters.isNotEmpty()) {
                         blocklistSectionItems(
                             sectionKey = "active_filters",
@@ -875,7 +773,7 @@ private fun BlocklistTab(
                             val remove = { pendingRemoval = kw.keyword to { onDeleteKeyword(kw) } }
                             RuleRow(
                                 kw.keyword, null, "Keyword", kw.enabled, 0, 0, 0L,
-                                forceModeActive && kw.forceLocked,
+                                forceModeActive && kw.enabled && kw.forceLocked,
                                 { onToggleKeyword(kw) }, remove, remove
                             )
                         }
@@ -895,7 +793,7 @@ private fun BlocklistTab(
                             val remove = { pendingRemoval = kw.keyword to { onDeleteKeyword(kw) } }
                             RuleRow(
                                 kw.keyword, null, "Keyword", kw.enabled, 0, 0, 0L,
-                                forceModeActive && kw.forceLocked,
+                                forceModeActive && kw.enabled && kw.forceLocked,
                                 { onToggleKeyword(kw) }, remove, remove
                             )
                         }
@@ -977,10 +875,11 @@ private fun BlocklistTab(
                 else -> keywordInput.isNotBlank()
             }, onClick = {
                 when (subTab) {
-                    0 -> onAddDomain()
+                    0 -> onAddDomain(domainInput, "Custom")
                     1 -> { onAddApp(customAppName.trim(), customAppPkg.trim(), "Custom"); customAppName = ""; customAppPkg = "" }
                     else -> { onAddKeyword(keywordInput.trim()); keywordInput = "" }
                 }
+                if (subTab == 0) onDomainInputChange("")
                 siteSearch = ""
                 adding = false
             }) { Text("Add") }
@@ -988,30 +887,38 @@ private fun BlocklistTab(
 
     infoPack?.let { pack ->
         var packInfoSearch by remember(pack.id) { mutableStateOf("") }
+        var packDomainInput by rememberSaveable(pack.id) { mutableStateOf("") }
         val siteByDomain = remember(sites) { sites.associateBy { it.domain.lowercase() } }
-        val enabledCount = pack.domains.count { dom ->
-            val s = siteByDomain[dom.lowercase()]
-            s != null && (s.enabled || s.hardBlockUntilMs > nowMs)
+        val packDomains = remember(pack, sites) {
+            (pack.domains + sites.filter { it.category.equals(pack.category, ignoreCase = true) }.map { it.domain })
+                .distinctBy { it.lowercase() }
         }
-        val hardSites = pack.domains.mapNotNull { dom -> siteByDomain[dom.lowercase()] }
-            .filter { it.hardBlockUntilMs > nowMs }
-        val isPackHardLocked = hardSites.size == pack.domains.size && pack.domains.isNotEmpty()
-        val packUntil = if (isPackHardLocked) {
-            hardSites.minOf { it.hardBlockUntilMs }
-        } else 0L
-        val isAllBlocked = enabledCount == pack.domains.size
-        val filteredDomains = pack.domains.filter { dom ->
+        val state = packState(packDomains, pack.keywords, siteByDomain, filtersByName, nowMs, forceModeActive)
+        val enabledCount = state.enabledDomains
+        val packUntil = state.hardUntil
+        val isPackHardLocked = packUntil > 0L
+        val isAllBlocked = state.allOn
+        val offLabel = when {
+            !state.canTurnOff -> "Locked"
+            state.lockedCount > 0 -> "Turn off unlocked"
+            else -> "Turn Off"
+        }
+        val filteredDomains = packDomains.filter { dom ->
             packInfoSearch.isBlank() || dom.contains(packInfoSearch.trim(), ignoreCase = true)
         }
 
-    AlertDialog(
+        AlertDialog(
             onDismissRequest = { infoPack = null },
             containerColor = CardSurface,
             shape = RoundedCornerShape(24.dp),
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(pack.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Slate900)
-                    Text(pack.scopeNote, fontSize = 11.sp, color = Slate500)
+                    Text(
+                        if (!isPackHardLocked && state.lockedCount > 0)
+                            "${state.lockedCount} locked rules stay on until their timers expire."
+                        else pack.scopeNote, fontSize = 11.sp, color = Slate500
+                    )
                 }
             },
             text = {
@@ -1025,7 +932,7 @@ private fun BlocklistTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Blocked domains (${pack.domains.size})",
+                            "Blocked domains (${packDomains.size})",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Slate700
@@ -1034,7 +941,7 @@ private fun BlocklistTab(
                             text = if (isPackHardLocked) {
                                 "Hard · ${focusCountdown(packUntil - clockUntil(packUntil).value)}"
                             } else {
-                                "$enabledCount/${pack.domains.size} on"
+                                "$enabledCount/${packDomains.size} on"
                             },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
@@ -1046,7 +953,7 @@ private fun BlocklistTab(
                     OutlinedTextField(
                         value = packInfoSearch,
                         onValueChange = { packInfoSearch = it },
-                        placeholder = { Text("Search ${pack.domains.size} domains...", fontSize = 12.sp) },
+                        placeholder = { Text("Search ${packDomains.size} domains...", fontSize = 12.sp) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -1130,11 +1037,40 @@ private fun BlocklistTab(
                         if (pack.keywords.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "URL Keywords: " + pack.keywords.joinToString(" · ") { "*$it*" },
+                                "URL keywords (${state.enabledKeywords}/${pack.keywords.size} on) · " +
+                                    pack.keywords.joinToString(" · ") { name ->
+                                        if (filtersByName[name]?.enabled == true) name else "$name (off)"
+                                    },
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 color = Slate600
                             )
+                        }
+                    }
+                    if (pack.id == "adult") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = packDomainInput,
+                                onValueChange = { packDomainInput = it },
+                                placeholder = { Text("Add a website", fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                enabled = packDomainInput.trim().contains('.'),
+                                onClick = {
+                                    onAddDomain(packDomainInput, pack.category)
+                                    packDomainInput = ""
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text("Add")
+                            }
                         }
                     }
                 }
@@ -1156,8 +1092,9 @@ private fun BlocklistTab(
                                 hardBlockTarget = HardBlockTargetUi(
                                     isApp = false,
                                     label = pack.name,
-                                    sublabel = "${pack.domains.size} domains",
-                                    pack = pack
+                                    sublabel = "${packDomains.size} domains",
+                                    pack = pack,
+                                    packDomains = packDomains
                                 )
                             },
                             border = BorderStroke(1.dp, Red200),
@@ -1170,8 +1107,8 @@ private fun BlocklistTab(
                             Text("Hard", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         Button(
-                            enabled = !(forceModeActive && isAllBlocked),
-                            onClick = { onToggleCategoryPack(pack.domains, pack.category, pack.keywords, !isAllBlocked) },
+                            enabled = !isAllBlocked || state.canTurnOff,
+                            onClick = { onToggleCategoryPack(packDomains, pack.category, pack.keywords, !isAllBlocked) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isAllBlocked) Obsidian900 else TealSolid,
                                 contentColor = Color.White
@@ -1180,7 +1117,7 @@ private fun BlocklistTab(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = if (isAllBlocked) "Turn Off" else "Block ${pack.domains.size}",
+                                text = if (isAllBlocked) offLabel else "Block all",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
@@ -1191,8 +1128,12 @@ private fun BlocklistTab(
             },
             dismissButton = if (isPackHardLocked) null else {
                 {
-                    TextButton(onClick = { infoPack = null }) {
-                        Text("Close", color = Slate600)
+                    if (!isAllBlocked && state.canTurnOff) {
+                        TextButton(onClick = { onToggleCategoryPack(packDomains, pack.category, pack.keywords, false) }) {
+                            Text(offLabel, color = Slate600)
+                        }
+                    } else {
+                        TextButton(onClick = { infoPack = null }) { Text("Close", color = Slate600) }
                     }
                 }
             }
@@ -1250,7 +1191,9 @@ private fun BlocklistTab(
                     durationMins,
                     {
                         target.pack?.let { p ->
-                            onActivateCategoryPackHardBlock(p.domains, p.category, p.keywords, durationMins)
+                            onActivateCategoryPackHardBlock(
+                                target.packDomains ?: p.domains, p.category, p.keywords, durationMins
+                            )
                         }
                         target.site?.let { onActivateSiteHardBlock(it, durationMins) }
                         target.app?.let { onActivateAppHardBlock(it, durationMins) }
@@ -1568,7 +1511,7 @@ private fun PausedToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun CategoryPackRow(pack: BuiltInCategoryPack, enabled: Int, locked: Boolean, open: () -> Unit) {
+private fun CategoryPackRow(pack: BuiltInCategoryPack, state: PackState, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val icon = when (pack.id) {
         "adult" -> LucideIcons.Shield
@@ -1579,19 +1522,13 @@ private fun CategoryPackRow(pack: BuiltInCategoryPack, enabled: Int, locked: Boo
         "short_video" -> Icons.Outlined.Slideshow
         else -> Icons.Outlined.PlayCircle
     }
-    val status = when {
-        locked -> "Locked"
-        enabled == 0 -> "Off"
-        enabled == pack.domains.size -> "On"
-        else -> "$enabled of ${pack.domains.size}"
-    }
     Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 48.dp)
         .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(20.dp), tint = colors.primary)
         Spacer(Modifier.width(12.dp))
         Text(pack.name, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Text(status, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            color = if (enabled == 0) colors.onSurfaceVariant else colors.primary)
+        Text(state.status, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = if (state.enabled == 0) colors.onSurfaceVariant else colors.primary)
         Spacer(Modifier.width(5.dp))
         Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.primary)
     }
@@ -2021,6 +1958,9 @@ private fun SchedulesTab(
 
                     if (!validTimes) {
                         Text("Enter times in 24-hour format, for example 09:00.", color = Red600, fontSize = 12.sp)
+                    }
+                    if (validTimes && scheduleMinute(startInput)!! > scheduleMinute(endInput)!!) {
+                        Text("Ends the next morning. Choose the days it starts.", color = Slate600, fontSize = 12.sp)
                     }
                     // Visual 7-Day Picker
                     Row(
@@ -3204,9 +3144,10 @@ private val ruleIconCache = android.util.LruCache<String, androidx.compose.ui.gr
 private fun RuleIcon(label: String, pkg: String?) {
     val pm = androidx.compose.ui.platform.LocalContext.current.packageManager
     val cached = remember(pkg) { pkg?.let { ruleIconCache.get(it) } }
-    val icon by produceState(cached, pkg) {
-        if (pkg != null && value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val icon = remember(pkg) { mutableStateOf(cached) }
+    LaunchedEffect(pkg, cached) {
+        if (pkg != null && icon.value == null) {
+            icon.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     pm.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap().also {
                         ruleIconCache.put(pkg, it)
@@ -3218,7 +3159,7 @@ private fun RuleIcon(label: String, pkg: String?) {
         }
     }
     val colors = listOf(0xFF15685F, 0xFF465494, 0xFF90472C, 0xFF773E74, 0xFF276285)
-    val bitmap = icon
+    val bitmap = icon.value
     if (bitmap != null) Image(bitmap, null, Modifier.size(28.dp))
     else Box(Modifier.size(28.dp).clip(RoundedCornerShape(12.dp))
         .background(Color(colors[Math.floorMod(label.hashCode(), colors.size)])), Alignment.Center) {

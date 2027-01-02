@@ -45,6 +45,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emit(InstalledAppsProvider.loadLaunchableApps(getApplication()))
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    fun refreshUsageDay() {
+        viewModelScope.launch(Dispatchers.IO) { repository.ensureUsageDay(getApplication()) }
+    }
+
     fun resetDailyUsageNow() {
         viewModelScope.launch {
             repository.resetDailyUsageCounters()
@@ -197,7 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         enable: Boolean
     ) {
         viewModelScope.launch {
-            repository.toggleCategoryPack(domains, category, keywordsToAdd, enable)
+            repository.toggleCategoryPack(getApplication(), domains, category, keywordsToAdd, enable)
         }
     }
 
@@ -208,13 +212,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         durationMinutes: Int
     ) {
         viewModelScope.launch {
-            repository.activateCategoryPackHardBlock(domains, category, keywordsToAdd, durationMinutes)
+            repository.toggleCategoryPack(getApplication(), domains, category, keywordsToAdd, true, durationMinutes)
         }
     }
 
     fun togglePackDomain(domain: String, category: String) {
         viewModelScope.launch {
-            repository.togglePackDomain(domain, category)
+            repository.togglePackDomain(getApplication(), domain, category)
         }
     }
 

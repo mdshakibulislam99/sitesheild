@@ -2,3 +2,4 @@
 -keep class com.siteshield.blocker.usage.** { *; }
 -keep class com.siteshield.blocker.accessibility.** { *; }
 -keep class com.siteshield.blocker.admin.** { *; }
+-keep class ai.onnxruntime.** { *; }

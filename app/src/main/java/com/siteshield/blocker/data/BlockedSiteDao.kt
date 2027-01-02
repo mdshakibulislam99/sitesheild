@@ -22,8 +22,8 @@ interface BlockedSiteDao {
     @Query("SELECT * FROM blocked_sites WHERE enabled = 1 AND domain IN (:domains) ORDER BY id")
     suspend fun enabledCandidates(domains: List<String>): List<BlockedSiteEntity>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM blocked_sites WHERE enabled = 1 AND hardBlockUntilMs > :now)")
-    suspend fun hasActiveSiteLock(now: Long): Boolean
+    @Query("SELECT * FROM blocked_sites WHERE domain IN (:domains)")
+    suspend fun configuredCandidates(domains: List<String>): List<BlockedSiteEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSite(site: BlockedSiteEntity): Long
@@ -77,6 +77,9 @@ interface BlockedSiteDao {
     // URL Keywords
     @Query("SELECT * FROM blocked_keywords ORDER BY id DESC")
     fun observeAllKeywords(): Flow<List<BlockedKeywordEntity>>
+
+    @Query("SELECT * FROM blocked_keywords")
+    suspend fun getAllKeywordsOnce(): List<BlockedKeywordEntity>
 
     @Query("SELECT * FROM blocked_keywords WHERE enabled = 1")
     suspend fun getEnabledKeywords(): List<BlockedKeywordEntity>

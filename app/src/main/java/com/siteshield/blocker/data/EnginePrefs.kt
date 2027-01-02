@@ -23,6 +23,13 @@ object EnginePrefs {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun pageCategories(context: Context): Set<String> =
+        prefs(context).getStringSet("page_categories", emptySet()).orEmpty().toSet()
+
+    fun setPageCategories(context: Context, categories: Set<String>) {
+        prefs(context).edit().putStringSet("page_categories", categories).apply()
+    }
+
     fun getSnapshot(context: Context): EngineConfigSnapshot = EngineConfigSnapshot(
         startOnBoot = isStartOnBoot(context),
         scheduleOnlyMode = isScheduleOnlyMode(context),

@@ -1,0 +1,103 @@
+{
+  "dataset_sha256": "68b5995c349cd45cce32240c8ac7ba60f8cb68f0e30384cd1ee341f9216bde13",
+  "classes": [
+    "Allow",
+    "Adult",
+    "Gambling",
+    "Gaming",
+    "Shopping",
+    "Social",
+    "Video",
+    "Short Video"
+  ],
+  "train_web": 1025,
+  "train_synthetic": 2986,
+  "held_out_web": 331,
+  "held_out_groups": 323,
+  "raw_accuracy": 0.9486404833836858,
+  "raw_confusion_matrix": [
+    [
+      239,
+      0,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      7,
+      0,
+      0,
+      14,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      3,
+      0,
+      0,
+      1,
+      19,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      0,
+      0,
+      16,
+      0,
+      0
+    ],
+    [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      24,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "raw_scores_above_090": 32,
+  "false_positives_above_090": 0,
+  "head_sha256": "f298442fccec7013726749157abdc48e1f3ed8b872ed73bf9854e8291109b9e3"
+}

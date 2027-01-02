@@ -1,0 +1,9 @@
+SiteShield Offline Page Detection 1.2.0
+English encoder: sentence-transformers/all-MiniLM-L6-v2, Apache License 2.0.
+https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
+Revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41. The original quantized
+ONNX model (model_qint8_arm64.onnx) is packaged as encoder.onnx with vocab.txt.
+The classification layers in classifier.bin are trained separately by SiteShield.
+Training includes Hetul Mehta's Website Classification dataset and synthetic examples.
+https://www.kaggle.com/datasets/hetulmehta/website-classification
+Inference: Microsoft ONNX Runtime 1.22.0. See ORT-LICENSE.txt and ORT-NOTICES.txt.

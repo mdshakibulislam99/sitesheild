@@ -6,7 +6,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.siteshield.blocker.data.AppDatabase
-import com.siteshield.blocker.accessibility.BrowserAccessibilityService
+import com.siteshield.blocker.usage.SiteUsageClock
 import com.siteshield.blocker.admin.ShieldDeviceAdminReceiver
 import com.siteshield.blocker.data.BlockedAppEntity
 import com.siteshield.blocker.data.BlockerRepository
@@ -70,14 +70,15 @@ class BrowserAccessibilityService : AccessibilityService() {
     private lateinit var repository: BlockerRepository
     private lateinit var enabledApps: StateFlow<Map<String, BlockedAppEntity>>
     private var lastRedirectTimestamp = 0L
+    private val classifier = PageClassifier { assets.open("page_ai/$it") }
+    private val pageCache = PageCache(classifier)
     private var checkJob: Job? = null
     private var lastPackage: String? = null
     private var lastUrl: String? = null
-    private var pendingHost: String? = null
     private var lastCheckAt = 0L
-    private var activeLimitedHost: String? = null
-    private var activeLimitedLastTickMs: Long = 0L
-    private var activeLimitedAccumulatedMs: Long = 0L
+    private val siteClock = SiteUsageClock()
+    private var limitTick: Job? = null
+    private var pendingRefresh: Job? = null
     private var lastAdminSyncElapsedMs: Long = 0L
 
     private val browserUrlBarIds = mapOf(
@@ -129,9 +130,15 @@ class BrowserAccessibilityService : AccessibilityService() {
         if (UsageGuardService.isRunning.value) {
             startService(Intent(this, UsageGuardService::class.java).setAction(UsageGuardService.ACTION_STOP))
         }
-        if (::repository.isInitialized) return
-        repository = BlockerRepository(AppDatabase.getInstance(applicationContext))
-        enabledApps = repository.enabledApps(scope)
+        if (!::repository.isInitialized) {
+            repository = BlockerRepository(AppDatabase.getInstance(applicationContext))
+            enabledApps = repository.enabledApps(scope)
+        }
+        // Android can bind the service after the foreground app has finished loading.
+        scope.launch {
+            delay(1_200)
+            onAccessibilityEvent(null)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -148,10 +155,10 @@ class BrowserAccessibilityService : AccessibilityService() {
             checkJob?.cancel()
             lastPackage = pkg
             lastUrl = null
-            pendingHost = null
             lastCheckAt = 0L
-            activeLimitedHost = null
-            activeLimitedAccumulatedMs = 0L
+            siteClock.pause()
+            limitTick?.cancel()
+            pendingRefresh?.cancel()
         }
         if (BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
         if (pkg == packageName || !::enabledApps.isInitialized) return
@@ -178,12 +185,34 @@ class BrowserAccessibilityService : AccessibilityService() {
         val isKnownBrowser = pkg in browserUrlBarIds.keys
         val isLikelyBrowser = isKnownBrowser || isLikelyBrowserPackage(pkg)
         val elapsed = SystemClock.elapsedRealtime()
-        if (!isLikelyBrowser) {
-            val blockedApp = enabledApps.value[pkg.lowercase()] ?: return
-            if (elapsed - lastCheckAt < 800L || checkJob?.isActive == true) return
-            lastCheckAt = elapsed
-            checkJob = scope.launch {
-                if (!withContext(Dispatchers.IO) { repository.shouldBlockApp(applicationContext, blockedApp) }) return@launch
+        val blockedApp = enabledApps.value[pkg.lowercase()]
+        if (!isLikelyBrowser && blockedApp == null) return
+        val urlBarIds = browserUrlBarIds[pkg]
+        val rawUrl = if (isLikelyBrowser && root != null) {
+            urlBarIds?.let { extractUrlFromBrowser(root, it) } ?: extractFallbackBrowserUrl(root)
+        } else null
+        if (rawUrl == lastUrl && (elapsed - lastCheckAt < 1_000L || checkJob?.isActive == true)) {
+            // Keep one trailing check for changes that arrived during classification.
+            if (event != null && rawUrl != null && pendingRefresh?.isActive != true) {
+                val current = checkJob
+                pendingRefresh = scope.launch {
+                    current?.join()
+                    delay((lastCheckAt + 1_050L - SystemClock.elapsedRealtime()).coerceAtLeast(100L))
+                    pendingRefresh = null
+                    if (lastPackage == pkg && lastUrl == rawUrl) onAccessibilityEvent(null)
+                }
+            }
+            return
+        }
+        pendingRefresh?.cancel()
+        checkJob?.cancel()
+        lastUrl = rawUrl
+        lastCheckAt = elapsed
+        checkJob = scope.launch {
+            if (blockedApp != null && withContext(Dispatchers.IO) {
+                    repository.shouldBlockApp(applicationContext, blockedApp)
+                }) {
+                if (rootInActiveWindow?.packageName?.toString() != pkg) return@launch
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastRedirectTimestamp < 1200L) return@launch
                 lastRedirectTimestamp = now
@@ -200,33 +229,22 @@ class BrowserAccessibilityService : AccessibilityService() {
                     ),
                     sourcePackage = pkg
                 )
+                return@launch
             }
-            return
-        }
-
-        // 3. Browser Address Bar Website & URL Keyword Guard (known browsers + fallback heuristic for obscure browsers)
-        if (root == null) return
-        val urlBarIds = browserUrlBarIds[pkg]
-        val rawUrl = (if (urlBarIds != null) extractUrlFromBrowser(root, urlBarIds) else null)
-            ?: extractFallbackBrowserUrl(root)
-            ?: return
-        val host = repository.normalizeDomain(rawUrl)
-        if (host.isBlank() || !host.contains(".")) return
-
-        if (rawUrl == lastUrl && elapsed - lastCheckAt < 1_000L) return
-        if (rawUrl == lastUrl && host == pendingHost && checkJob?.isActive == true) return
-        checkJob?.cancel()
-        lastUrl = rawUrl
-        pendingHost = host
-        lastCheckAt = elapsed
-
-        checkJob = scope.launch {
+            if (blockedApp != null) scheduleLimitTick(pkg)
+            val host = rawUrl?.let(repository::normalizeDomain)
+            if (rawUrl == null || host == null || !host.contains(".")) {
+                siteClock.pause()
+                return@launch
+            }
+            trackSiteDailyLimitIfNeeded(pkg, host)
             val matched = withContext(Dispatchers.IO) {
-                trackSiteDailyLimitIfNeeded(host)
                 repository.findBlockingRule(applicationContext, rawUrl)
             }
-            pendingHost = null
-            if (matched == null) return@launch
+            if (matched == null) {
+                if (urlBarIds != null) checkUnlistedPage(pkg, urlBarIds, rawUrl, host)
+                return@launch
+            }
             val now = SystemClock.elapsedRealtime()
             if (now - lastRedirectTimestamp < 1200L) return@launch
             lastRedirectTimestamp = now
@@ -248,6 +266,60 @@ class BrowserAccessibilityService : AccessibilityService() {
                 )
             )
         }
+    }
+
+    private fun scheduleLimitTick(pkg: String) {
+        if (limitTick?.isActive == true) return
+        limitTick = scope.launch {
+            delay(10_000)
+            limitTick = null
+            if (lastPackage != pkg || rootInActiveWindow?.packageName?.toString() != pkg ||
+                !getSystemService(android.os.PowerManager::class.java).isInteractive ||
+                getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+                siteClock.pause()
+                return@launch
+            }
+            if (checkJob?.isActive == true) scheduleLimitTick(pkg)
+            else onAccessibilityEvent(null)
+        }
+    }
+
+    private suspend fun checkUnlistedPage(pkg: String, ids: List<String>, address: String, host: String) {
+        val categories = withContext(Dispatchers.IO) {
+            repository.pageCategoriesForHost(applicationContext, host)
+        }
+        if (categories.isEmpty() || !eligibleAddress(address, host)) return
+
+        suspend fun sample() = withContext(Dispatchers.IO) {
+            rootInActiveWindow?.let { readBrowserPage(it, pkg, ids, address) }
+        }
+
+        // Let the document settle. Require identical evidence again after checking policy.
+        delay(550)
+        val page = sample() ?: run {
+            delay(600)
+            sample() ?: run {
+                delay(1_200)
+                sample() ?: return
+            }
+        }
+        val category = withContext(Dispatchers.Default) {
+            pageCache.classify(page, SystemClock.elapsedRealtime())
+        } ?: return
+        if (category !in categories) return
+        delay(400)
+        if (!withContext(Dispatchers.IO) {
+                category in repository.pageCategoriesForHost(applicationContext, host)
+            }) return
+        if (sample() != page || lastPackage != pkg || lastUrl != address ||
+            BlockedOverlayActivity.isForeground || OverlayBlockerWindow.isShowing ||
+            BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRedirectTimestamp < 1200L) return
+        lastRedirectTimestamp = now
+        val rule = "Page category · $category"
+        scope.launch(Dispatchers.IO) { repository.recordQuery(host, true, rule) }
+        launchBlockScreen(host, rule, false, 0L, pkg)
     }
 
     private fun launchBlockScreen(
@@ -308,26 +380,16 @@ class BrowserAccessibilityService : AccessibilityService() {
     private fun performReturnToPreviousScreen(): Boolean =
         performGlobalAction(GLOBAL_ACTION_BACK)
 
-    private suspend fun trackSiteDailyLimitIfNeeded(host: String) {
-        val now = SystemClock.elapsedRealtime()
-        if (activeLimitedHost != host) {
-            activeLimitedHost = host
-            activeLimitedLastTickMs = now
-            activeLimitedAccumulatedMs = 0L
+    private suspend fun trackSiteDailyLimitIfNeeded(pkg: String, host: String) {
+        val rule = repository.findSiteRuleForHost(host.removePrefix("www."))
+        if (rule == null || rule.dailyLimitMinutes <= 0) {
+            siteClock.pause()
             return
         }
-        val delta = (now - activeLimitedLastTickMs).coerceIn(0L, 15_000L)
-        activeLimitedLastTickMs = now
-        activeLimitedAccumulatedMs += delta
-        if (activeLimitedAccumulatedMs < 60_000L) return
-
-        val minutesToAdd = (activeLimitedAccumulatedMs / 60_000L).toInt()
-        activeLimitedAccumulatedMs %= 60_000L
-        val hostNoWww = host.removePrefix("www.")
-        val matchingSite = repository.findSiteRuleForHost(hostNoWww) ?: return
-        if (matchingSite.dailyLimitMinutes > 0) {
-            repository.incrementSiteUsageMinutes(matchingSite, minutesToAdd)
-        }
+        val today = repository.ensureUsageDay(applicationContext)
+        val minutes = siteClock.tick(rule.id, today, SystemClock.elapsedRealtime())
+        if (minutes > 0) repository.incrementSiteUsageMinutes(rule, minutes)
+        scheduleLimitTick(pkg)
     }
 
     private fun isSiteShieldTamperScreen(root: AccessibilityNodeInfo): Boolean {
@@ -413,6 +475,8 @@ class BrowserAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         if (connectedService === this) connectedService = null
         scope.cancel()
+        // Closing the native session may wait for an in-flight inference.
+        java.util.concurrent.ForkJoinPool.commonPool().execute { classifier.close() }
         super.onDestroy()
     }
 }

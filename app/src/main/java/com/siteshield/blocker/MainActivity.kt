@@ -241,6 +241,20 @@ class MainActivity : FragmentActivity() {
         allowPin: Boolean = SecurityPrefs.isDeviceCredentialFallbackAllowed(this),
         action: () -> Unit
     ) {
+        if (!BiometricAuthManager.canAuthenticate(this, allowPin)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Verification needed")
+                .setMessage(if (allowPin)
+                    "This change is protected. Set up a device PIN, password, pattern or biometrics in Android settings, then try again."
+                    else "This change requires biometrics. Enroll a fingerprint or face in Android settings, then try again.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    val intent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+                    startActivity(if (intent.resolveActivity(packageManager) != null) intent else Intent(Settings.ACTION_SETTINGS))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
         BiometricAuthManager.authenticate(this, "Verify identity", message,
             allowDeviceCredential = allowPin, onSuccess = action,
             onError = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() })
@@ -253,6 +267,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.refreshUsageDay()
         ShieldDeviceAdminReceiver.syncAutoReleaseIfUnlocked(this)
         ShieldDeviceAdminReceiver.releaseAdminIfPeriodEnded(this)
         refreshSystemStates()

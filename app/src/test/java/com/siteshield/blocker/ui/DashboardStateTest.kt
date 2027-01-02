@@ -7,11 +7,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DashboardStateTest {
+    @Test fun offlineDetectionShowsItsCategory() {
+        val log = DnsLogEntity(domain = "example.org", blocked = true, matchedRule = "Page category · Gaming")
+        assertEquals("Gaming", log.asRecentBlock(emptyList(), emptyList()).category)
+    }
+
     @Test fun eachGuardContributesToTheProtectionLabel() {
         assertEquals(ProtectionStatus.Paused, protectionStatus(false, false))
         assertEquals(ProtectionStatus.Partial, protectionStatus(false, true))
         assertEquals(ProtectionStatus.Partial, protectionStatus(true, false))
         assertEquals(ProtectionStatus.Protected, protectionStatus(true, true))
+    }
+
+    @Test fun adultSitesAreShownInsideTheirGroupInsteadOfTheIndividualList() {
+        val adultSite = BlockedSiteEntity(domain = "adult.example", category = "Adult")
+        val customSite = BlockedSiteEntity(domain = "custom.example", category = "Custom")
+
+        assertEquals(listOf(customSite), individualBlockedSites(listOf(adultSite, customSite)))
     }
 
     @Test fun countdownShowsTheLastFractionOfASecondAndStopsAtZero() {

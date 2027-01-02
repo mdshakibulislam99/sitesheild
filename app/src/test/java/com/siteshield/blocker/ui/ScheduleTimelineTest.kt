@@ -16,10 +16,12 @@ class ScheduleTimelineTest {
 
     @Test fun nightSplitsAcrossDayEdges() {
         val night = work.copy(startTime = "22:30", endTime = "07:00", daysCsv = "0,6")
-        assertEquals(listOf(0..420, 1350..1439), scheduleWindows(listOf(night), 6).map { it.minutes })
-        assertTrue(scheduleWindows(listOf(night), 1).isEmpty())
+        assertEquals(listOf(1350..1439), scheduleWindows(listOf(night), 6).map { it.minutes })
+        assertEquals(listOf(0..420, 1350..1439), scheduleWindows(listOf(night), 0).map { it.minutes })
+        assertEquals(0..420, scheduleWindows(listOf(night), 1).single().minutes)
+        assertTrue(scheduleWindows(listOf(night), 2).isEmpty())
         assertEquals(420, scheduleWindows(listOf(night), 6).last().endMinute(6))
-        assertEquals(1440, scheduleWindows(listOf(night), 0).last().endMinute(0))
+        assertEquals(420, scheduleWindows(listOf(night), 0).last().endMinute(0))
         assertEquals("Weekends · 1 website", night.copy(customDomainsCsv = "example.org").summary())
     }
 

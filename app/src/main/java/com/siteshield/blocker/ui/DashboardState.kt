@@ -16,6 +16,9 @@ internal fun protectionStatus(appReady: Boolean, browserReady: Boolean) = when {
     else -> ProtectionStatus.Paused
 }
 
+internal fun individualBlockedSites(sites: List<BlockedSiteEntity>): List<BlockedSiteEntity> =
+    sites.filterNot { it.category.equals("Adult", ignoreCase = true) }
+
 // Round up so an active session never shows 00:00:00 in its last second.
 internal fun focusCountdown(remainingMs: Long): String =
     formatDurationMs(remainingMs.coerceAtLeast(0L) + 999L)
@@ -31,6 +34,7 @@ internal fun DnsLogEntity.asRecentBlock(
     if (app != null) return RecentBlock(app.name, app.category, timestamp)
     val category = when {
         matchedRule?.startsWith("keyword:") == true -> "Keyword"
+        matchedRule?.startsWith("Page category · ") == true -> matchedRule.removePrefix("Page category · ")
         else -> sites.firstOrNull { it.domain == (matchedRule ?: domain) }?.category ?: "Blocked"
     }
     return RecentBlock(domain, category, timestamp)

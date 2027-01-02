@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">SiteShield</string>
     <string name="accessibility_service_label">SiteShield Browser Guard</string>
-    <string name="accessibility_service_description">Blocks listed websites in installed browsers.</string>
+    <string name="accessibility_service_description">Blocks listed websites and optionally checks visible page titles and labels on device for selected categories.</string>
     <string name="device_admin_label">SiteShield uninstall protection</string>
     <string name="device_admin_description">Android requires you to deactivate this permission before uninstalling SiteShield. You can do this at any time in Settings. SiteShield requests release when the last timer ends.</string>
 </resources>

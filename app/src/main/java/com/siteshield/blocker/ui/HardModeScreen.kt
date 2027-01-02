@@ -30,9 +30,9 @@ internal fun HardModeScreen(
     val globalRules = remember(forceModeActive, sites, apps, keywords) {
         buildList {
             if (forceModeActive) {
-                sites.filter { it.forceLocked }.forEach { add(it.domain) }
-                apps.filter { it.forceLocked }.forEach { add(it.name) }
-                keywords.filter { it.forceLocked }.forEach { add(it.keyword) }
+                sites.filter { it.enabled && it.forceLocked }.forEach { add(it.domain) }
+                apps.filter { it.enabled && it.forceLocked }.forEach { add(it.name) }
+                keywords.filter { it.enabled && it.forceLocked }.forEach { add(it.keyword) }
             }
         }
     }
