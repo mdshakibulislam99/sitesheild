@@ -18,6 +18,20 @@ import kotlinx.coroutines.flow.stateIn
 
 private val dayChange = Mutex()
 
+@Volatile
+private var cachedAdultAssetDomains: Set<String>? = null
+
+private fun adultAssetDomains(context: Context): Set<String> {
+    cachedAdultAssetDomains?.let { return it }
+    val loaded = runCatching {
+        context.assets.open("adult_domains.txt").bufferedReader().useLines { lines ->
+            lines.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toHashSet()
+        }
+    }.getOrDefault(emptySet())
+    cachedAdultAssetDomains = loaded
+    return loaded
+}
+
 internal fun needsDailyReset(previous: Long?, today: Long) = previous != null && previous != today
 
 // Site writes normalize domains to lowercase. Query the existing unique index for
@@ -205,6 +219,66 @@ class BlockerRepository(private val database: AppDatabase) {
         dao.deleteKeyword(keyword)
     }
 
+    internal suspend fun syncLegacyAdultPackIfNeeded(context: Context) {
+        if (!EnginePrefs.isAdultPackEnabled(context) && dao.hasEnabledPackSite("Adult")) {
+            EnginePrefs.setAdultPackEnabled(context, true)
+        }
+        // Warm up the 46k+ adult domain set off the main thread.
+        adultAssetDomains(context)
+    }
+
+    internal suspend fun setAdultPack(
+        context: Context,
+        keywords: List<String>,
+        enable: Boolean,
+        hardMinutes: Int? = null
+    ) {
+        val now = System.currentTimeMillis()
+        val until = hardMinutes?.let { now + it.coerceAtLeast(1) * 60_000L }
+        val force = ForceModePrefs.isForceModeActive(context)
+        if (!enable && (EnginePrefs.getAdultPackHardUntilMs(context) > now ||
+                (force && EnginePrefs.isAdultPackForceLocked(context)))) {
+            return
+        }
+        database.withTransaction {
+            val allKeywords = dao.getAllKeywordsOnce()
+            val byKeyword = allKeywords.associateBy { it.keyword }
+            val changedKeywords = keywords.distinct().mapNotNull { word ->
+                val old = byKeyword[word]
+                if (old != null && old.enabled && old.packOwner != "Adult") return@mapNotNull null
+                val next = when {
+                    old != null && (old.hardBlockUntilMs > now || (force && old.forceLocked)) && !enable -> null
+                    !enable -> old?.copy(enabled = false, packOwner = null)
+                    until != null -> (old ?: BlockedKeywordEntity(keyword = word)).copy(
+                        enabled = true, packOwner = "Adult",
+                        hardBlockUntilMs = until, forceLocked = true
+                    )
+                    old == null -> BlockedKeywordEntity(keyword = word, enabled = true, packOwner = "Adult")
+                    else -> old.copy(enabled = true, packOwner = "Adult")
+                }
+                next?.takeUnless { it == old }
+            }
+            dao.insertAllKeywords(changedKeywords.filter { it.id == 0L })
+            dao.updateAllKeywords(changedKeywords.filter { it.id != 0L })
+
+            // Clean up any legacy bulk Adult pack rows from blocked_sites so the Websites tab stays clean
+            val legacyAdultSites = dao.getAllSitesOnce().filter {
+                it.packOwner == "Adult" && it.hardBlockUntilMs <= now && !(force && it.forceLocked)
+            }
+            if (legacyAdultSites.isNotEmpty()) {
+                dao.deleteSites(legacyAdultSites)
+            }
+        }
+        EnginePrefs.setAdultPackEnabled(context, enable)
+        if (until != null) {
+            EnginePrefs.setAdultPackHardUntilMs(context, until)
+            EnginePrefs.setAdultPackForceLocked(context, true)
+            ForceModePrefs.registerHardBlockLockUntil(context, until)
+        } else if (!enable) {
+            EnginePrefs.setAdultPackForceLocked(context, false)
+        }
+    }
+
     internal suspend fun applyCategory(context: Context, selection: CategorySelection, minutes: Int?) {
         val now = System.currentTimeMillis()
         val until = minutes?.let { now + it.coerceIn(1, ForceModePrefs.MAX_LOCK_MINUTES) * 60_000L }
@@ -250,8 +324,6 @@ class BlockerRepository(private val database: AppDatabase) {
             dao.updateAllKeywords(changedKeywords.filter { it.id != 0L })
         }
         if (until != null) ForceModePrefs.registerHardBlockLockUntil(context, until)
-        EnginePrefs.setPageCategories(context,
-            pageCategoriesAfterToggle(EnginePrefs.pageCategories(context), group, selection.ai))
     }
 
     suspend fun addSchedule(
@@ -373,6 +445,21 @@ class BlockerRepository(private val database: AppDatabase) {
         // timed rule before a keyword can hide the countdown on the block screen.
         val candidates = candidatesFor(host)
         activeHardRule(host, candidates, nowMs)?.let { return it }
+        val adultHardUntil = EnginePrefs.getAdultPackHardUntilMs(context)
+        if (adultHardUntil > nowMs && hostNoWww.isNotEmpty() && hostNoWww.length <= 253) {
+            val hostCandidates = domainCandidates(hostNoWww)
+            val assetSet = adultAssetDomains(context)
+            val matchedAsset = hostCandidates.firstOrNull { it in assetSet }
+            if (matchedAsset != null) {
+                return BlockedSiteEntity(
+                    domain = matchedAsset,
+                    category = "Adult",
+                    packOwner = "Adult",
+                    forceLocked = true,
+                    hardBlockUntilMs = adultHardUntil
+                )
+            }
+        }
         val checkKeywords = keywordChecksActive(scheduleOnlyMode, focusSessionActive, activeSchedules)
 
         val enabledKeywords = dao.getEnabledKeywords()
@@ -416,6 +503,35 @@ class BlockerRepository(private val database: AppDatabase) {
                 return null
             }
             return site
+        }
+
+        // 3. Check 46k+ verified Adult domains from asset when the Adult category is active
+        val adultActive = EnginePrefs.isAdultPackEnabled(context) || dao.hasEnabledPackSite("Adult")
+        if (hostNoWww.isNotEmpty() && hostNoWww.length <= 253 && adultActive) {
+            val adultScheduleCovered = !scheduleOnlyMode || focusSessionActive || activeSchedules.any { sched ->
+                val customDomains = sched.customDomainsCsv.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }
+                if (customDomains.isNotEmpty()) false
+                else {
+                    val cats = sched.categoriesCsv.split(",").filter { it.isNotBlank() }
+                    cats.isEmpty() || cats.contains("Adult")
+                }
+            }
+            if (adultScheduleCovered) {
+                val hostCandidates = domainCandidates(hostNoWww)
+                val disabledByRule = dao.configuredCandidates(hostCandidates).any { !it.enabled }
+                if (!disabledByRule) {
+                    val assetSet = adultAssetDomains(context)
+                    val matchedAsset = hostCandidates.firstOrNull { it in assetSet }
+                    if (matchedAsset != null) {
+                        return BlockedSiteEntity(
+                            domain = matchedAsset,
+                            category = "Adult",
+                            packOwner = "Adult",
+                            hardBlockUntilMs = adultHardUntil
+                        )
+                    }
+                }
+            }
         }
         return null
     }

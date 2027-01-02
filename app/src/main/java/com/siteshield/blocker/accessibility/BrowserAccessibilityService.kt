@@ -25,7 +25,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,6 +45,12 @@ class BrowserAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         private var connectedService: BrowserAccessibilityService? = null
+
+        private val _connectedFlow = MutableStateFlow(false)
+        val connectedState: StateFlow<Boolean> = _connectedFlow.asStateFlow()
+
+        val isConnected: Boolean
+            get() = connectedService != null
 
         internal fun returnToPreviousScreen(): Boolean =
             connectedService?.performReturnToPreviousScreen() == true
@@ -70,8 +78,6 @@ class BrowserAccessibilityService : AccessibilityService() {
     private lateinit var repository: BlockerRepository
     private lateinit var enabledApps: StateFlow<Map<String, BlockedAppEntity>>
     private var lastRedirectTimestamp = 0L
-    private val classifier = PageClassifier { assets.open("page_ai/$it") }
-    private val pageCache = PageCache(classifier)
     private var checkJob: Job? = null
     private var lastPackage: String? = null
     private var lastUrl: String? = null
@@ -127,16 +133,23 @@ class BrowserAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         connectedService = this
+        _connectedFlow.value = true
         if (UsageGuardService.isRunning.value) {
-            startService(Intent(this, UsageGuardService::class.java).setAction(UsageGuardService.ACTION_STOP))
+            try {
+                stopService(Intent(this, UsageGuardService::class.java))
+            } catch (_: RuntimeException) {
+            }
         }
         if (!::repository.isInitialized) {
             repository = BlockerRepository(AppDatabase.getInstance(applicationContext))
             enabledApps = repository.enabledApps(scope)
         }
-        // Android can bind the service after the foreground app has finished loading.
+        // Pre-warm database and 46k+ domain set off the main thread, then check current foreground window.
         scope.launch {
-            delay(1_200)
+            withContext(Dispatchers.IO) {
+                repository.syncLegacyAdultPackIfNeeded(applicationContext)
+            }
+            delay(600)
             onAccessibilityEvent(null)
         }
     }
@@ -160,8 +173,11 @@ class BrowserAccessibilityService : AccessibilityService() {
             limitTick?.cancel()
             pendingRefresh?.cancel()
         }
-        if (BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
         if (pkg == packageName || !::enabledApps.isInitialized) return
+        val blockedApp = enabledApps.value[pkg.lowercase()]
+        val isKnownBrowser = pkg in browserUrlBarIds.keys
+        val isLikelyBrowser = isKnownBrowser || isLikelyBrowserPackage(pkg)
+        if (!isLikelyBrowser && BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
 
         if (pkg in systemManagementPackages) {
             if (ForceModePrefs.isAnyLockActive(applicationContext) && root != null && isSiteShieldTamperScreen(root)) {
@@ -182,24 +198,21 @@ class BrowserAccessibilityService : AccessibilityService() {
         }
 
         // 2. Native Android App Blocker (Instagram, TikTok, YouTube, etc.)
-        val isKnownBrowser = pkg in browserUrlBarIds.keys
-        val isLikelyBrowser = isKnownBrowser || isLikelyBrowserPackage(pkg)
         val elapsed = SystemClock.elapsedRealtime()
-        val blockedApp = enabledApps.value[pkg.lowercase()]
         if (!isLikelyBrowser && blockedApp == null) return
         val urlBarIds = browserUrlBarIds[pkg]
         val rawUrl = if (isLikelyBrowser && root != null) {
             urlBarIds?.let { extractUrlFromBrowser(root, it) } ?: extractFallbackBrowserUrl(root)
         } else null
-        if (rawUrl == lastUrl && (elapsed - lastCheckAt < 1_000L || checkJob?.isActive == true)) {
-            // Keep one trailing check for changes that arrived during classification.
-            if (event != null && rawUrl != null && pendingRefresh?.isActive != true) {
+        if (rawUrl == lastUrl && (elapsed - lastCheckAt < 900L || checkJob?.isActive == true)) {
+            // Keep one trailing check for changes that arrived during transition or page load.
+            if (event != null && pendingRefresh?.isActive != true) {
                 val current = checkJob
                 pendingRefresh = scope.launch {
                     current?.join()
-                    delay((lastCheckAt + 1_050L - SystemClock.elapsedRealtime()).coerceAtLeast(100L))
+                    delay((lastCheckAt + 950L - SystemClock.elapsedRealtime()).coerceAtLeast(150L))
                     pendingRefresh = null
-                    if (lastPackage == pkg && lastUrl == rawUrl) onAccessibilityEvent(null)
+                    if (lastPackage == pkg && (rawUrl == null || lastUrl == rawUrl)) onAccessibilityEvent(null)
                 }
             }
             return
@@ -212,7 +225,12 @@ class BrowserAccessibilityService : AccessibilityService() {
             if (blockedApp != null && withContext(Dispatchers.IO) {
                     repository.shouldBlockApp(applicationContext, blockedApp)
                 }) {
-                if (rootInActiveWindow?.packageName?.toString() != pkg) return@launch
+                var activePkg = rootInActiveWindow?.packageName?.toString()
+                if (activePkg == null) {
+                    delay(150L)
+                    activePkg = rootInActiveWindow?.packageName?.toString()
+                }
+                if (activePkg != null && activePkg != pkg) return@launch
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastRedirectTimestamp < 1200L) return@launch
                 lastRedirectTimestamp = now
@@ -235,16 +253,21 @@ class BrowserAccessibilityService : AccessibilityService() {
             val host = rawUrl?.let(repository::normalizeDomain)
             if (rawUrl == null || host == null || !host.contains(".")) {
                 siteClock.pause()
+                if (isLikelyBrowser && pendingRefresh?.isActive != true) {
+                    pendingRefresh = scope.launch {
+                        delay(350L)
+                        pendingRefresh = null
+                        if (lastPackage == pkg) onAccessibilityEvent(null)
+                    }
+                }
                 return@launch
             }
             trackSiteDailyLimitIfNeeded(pkg, host)
+            if (BlockScreenDismissal.shouldSuppress(pkg, packageName, host)) return@launch
             val matched = withContext(Dispatchers.IO) {
                 repository.findBlockingRule(applicationContext, rawUrl)
             }
-            if (matched == null) {
-                if (urlBarIds != null) checkUnlistedPage(pkg, urlBarIds, rawUrl, host)
-                return@launch
-            }
+            if (matched == null) return@launch
             val now = SystemClock.elapsedRealtime()
             if (now - lastRedirectTimestamp < 1200L) return@launch
             lastRedirectTimestamp = now
@@ -284,44 +307,6 @@ class BrowserAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun checkUnlistedPage(pkg: String, ids: List<String>, address: String, host: String) {
-        val categories = withContext(Dispatchers.IO) {
-            repository.pageCategoriesForHost(applicationContext, host)
-        }
-        if (categories.isEmpty() || !eligibleAddress(address, host)) return
-
-        suspend fun sample() = withContext(Dispatchers.IO) {
-            rootInActiveWindow?.let { readBrowserPage(it, pkg, ids, address) }
-        }
-
-        // Let the document settle. Require identical evidence again after checking policy.
-        delay(550)
-        val page = sample() ?: run {
-            delay(600)
-            sample() ?: run {
-                delay(1_200)
-                sample() ?: return
-            }
-        }
-        val category = withContext(Dispatchers.Default) {
-            pageCache.classify(page, SystemClock.elapsedRealtime())
-        } ?: return
-        if (category !in categories) return
-        delay(400)
-        if (!withContext(Dispatchers.IO) {
-                category in repository.pageCategoriesForHost(applicationContext, host)
-            }) return
-        if (sample() != page || lastPackage != pkg || lastUrl != address ||
-            BlockedOverlayActivity.isForeground || OverlayBlockerWindow.isShowing ||
-            BlockScreenDismissal.shouldSuppress(pkg, packageName)) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastRedirectTimestamp < 1200L) return
-        lastRedirectTimestamp = now
-        val rule = "Page category · $category"
-        scope.launch(Dispatchers.IO) { repository.recordQuery(host, true, rule) }
-        launchBlockScreen(host, rule, false, 0L, pkg)
-    }
-
     private fun launchBlockScreen(
         host: String,
         rule: String,
@@ -351,6 +336,7 @@ class BrowserAccessibilityService : AccessibilityService() {
             putExtra(BlockedOverlayActivity.EXTRA_BLOCK_KIND, blockKind)
             putExtra(BlockedOverlayActivity.EXTRA_IS_PERMANENTLY_BLOCKED, isPermanentlyBlocked)
             putExtra(BlockedOverlayActivity.EXTRA_SOURCE_PACKAGE, sourcePackage)
+            putExtra(BlockedOverlayActivity.EXTRA_RETURN_TO_HOME, isForceTamper || isApp)
             putExtra(BlockedOverlayActivity.EXTRA_PRESENTATION_ID, requestId)
         }
         try {
@@ -370,6 +356,7 @@ class BrowserAccessibilityService : AccessibilityService() {
                     itemHardBlockUntilMs = hardBlockUntilMs,
                     blockKind = blockKind,
                     permanentlyBlocked = isPermanentlyBlocked,
+                    returnToHome = isForceTamper || isApp,
                     sourcePackage = sourcePackage,
                     presentationId = requestId
                 )
@@ -472,11 +459,20 @@ class BrowserAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (connectedService === this) {
+            connectedService = null
+            _connectedFlow.value = false
+        }
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        if (connectedService === this) connectedService = null
+        if (connectedService === this) {
+            connectedService = null
+            _connectedFlow.value = false
+        }
         scope.cancel()
-        // Closing the native session may wait for an in-flight inference.
-        java.util.concurrent.ForkJoinPool.commonPool().execute { classifier.close() }
         super.onDestroy()
     }
 }

@@ -21,8 +21,8 @@ class DashboardStateTest {
 
     @Test fun builtInPackSitesAreGroupedAndDoNotAppearInTheIndividualList() {
         val groupedSites = BUILT_IN_PACKS.flatMap { pack ->
-            listOf(
-                BlockedSiteEntity(domain = pack.domains.first(), category = "Custom"),
+            listOfNotNull(
+                pack.domains.firstOrNull()?.let { BlockedSiteEntity(domain = it, category = "Custom") },
                 BlockedSiteEntity(domain = "${pack.id}.custom.example", category = pack.category)
             )
         }

@@ -27,6 +27,9 @@ object EnginePrefs {
     private const val KEY_FOCUS_SESSION_UNTIL = "focus_session_until_ms"
     private const val KEY_PAGE_CATEGORIES = "page_categories"
     private const val KEY_AI_OPT_IN = "explicit_page_categories"
+    private const val KEY_ADULT_PACK_ENABLED = "adult_pack_enabled"
+    private const val KEY_ADULT_PACK_HARD_UNTIL = "adult_pack_hard_until_ms"
+    private const val KEY_ADULT_PACK_FORCE_LOCKED = "adult_pack_force_locked"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -127,6 +130,27 @@ object EnginePrefs {
     fun endFocusSession(context: Context): EngineConfigSnapshot {
         saveSession(context, System.currentTimeMillis(), 0L)
         return getSnapshot(context)
+    }
+
+    fun isAdultPackEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ADULT_PACK_ENABLED, false)
+
+    fun setAdultPackEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ADULT_PACK_ENABLED, enabled).apply()
+    }
+
+    fun getAdultPackHardUntilMs(context: Context): Long =
+        prefs(context).getLong(KEY_ADULT_PACK_HARD_UNTIL, 0L)
+
+    fun setAdultPackHardUntilMs(context: Context, untilMs: Long) {
+        prefs(context).edit().putLong(KEY_ADULT_PACK_HARD_UNTIL, untilMs).apply()
+    }
+
+    fun isAdultPackForceLocked(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ADULT_PACK_FORCE_LOCKED, false)
+
+    fun setAdultPackForceLocked(context: Context, forceLocked: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ADULT_PACK_FORCE_LOCKED, forceLocked).apply()
     }
 }
 

@@ -26,7 +26,9 @@ private val SiteShieldLightColors = lightColorScheme(
     onSurfaceVariant = Color(0xFF475569),
     outline = Color(0xFF6D7C82),
     error = Color(0xFFDC2626),
-    onError = Color(0xFFFFFFFF)
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val SiteShieldDarkColors = darkColorScheme(
@@ -48,7 +50,9 @@ private val SiteShieldDarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = Color(0xFFA5B1C2),
     error = Color(0xFFF87171),
-    onError = Color(0xFF450A0A)
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF450A0A),
+    onErrorContainer = Color(0xFFFECACA)
 )
 
 @Composable

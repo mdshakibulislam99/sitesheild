@@ -40,14 +40,21 @@ object UsageTracker {
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
         val expectedComponent = "${context.packageName}/${BrowserAccessibilityService::class.java.name}"
+        val expectedShort = "${context.packageName}/.accessibility.BrowserAccessibilityService"
         val splitter = TextUtils.SimpleStringSplitter(':')
         splitter.setString(enabledServices)
+        var inSettings = false
         while (splitter.hasNext()) {
-            if (splitter.next().equals(expectedComponent, ignoreCase = true)) {
-                return true
+            val item = splitter.next()
+            if (item.equals(expectedComponent, ignoreCase = true) ||
+                item.equals(expectedShort, ignoreCase = true)
+            ) {
+                inSettings = true
+                break
             }
         }
-        return false
+        if (!inSettings) return false
+        return BrowserAccessibilityService.isConnected
     }
 
     fun isBatteryUnrestricted(context: Context): Boolean {

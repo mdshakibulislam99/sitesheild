@@ -16,4 +16,12 @@ class BlockScreenDismissalTest {
         assertFalse(BlockScreenDismissal.shouldSuppress("blocked.browser", "siteshield"))
     }
 
+    @Test
+    fun browserDismissalOnlySuppressesSameHostNotDifferentBlockedSite() {
+        BlockScreenDismissal.returningToSource("com.android.chrome", "siteshield", host = "xconfessions.com")
+
+        assertTrue(BlockScreenDismissal.shouldSuppress("com.android.chrome", "siteshield", "xconfessions.com"))
+        assertFalse(BlockScreenDismissal.shouldSuppress("com.android.chrome", "siteshield", "pornhub.com"))
+        assertFalse(BlockScreenDismissal.shouldSuppress("com.android.chrome", "siteshield", "xconfessions.com"))
+    }
 }

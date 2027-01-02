@@ -82,6 +82,11 @@ class MainActivity : FragmentActivity() {
                 window.applySiteShieldSystemBars(darkTheme)
             }
 
+            val accessibilityConnected by com.siteshield.blocker.accessibility.BrowserAccessibilityService.connectedState.collectAsStateWithLifecycle()
+            LaunchedEffect(accessibilityConnected) {
+                refreshSystemStates()
+            }
+
             val needsLockTicker = forceModeActive.value || hardBlockAntiUninstallActive.value
             LaunchedEffect(needsLockTicker) {
                 if (!needsLockTicker) return@LaunchedEffect

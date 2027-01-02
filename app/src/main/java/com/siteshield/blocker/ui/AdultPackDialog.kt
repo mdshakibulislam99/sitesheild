@@ -3,43 +3,16 @@ package com.siteshield.blocker.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,247 +28,317 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.siteshield.blocker.data.BlockedKeywordEntity
-import com.siteshield.blocker.data.BlockedSiteEntity
-import com.siteshield.blocker.data.PackState
+
+internal const val ADULT_ASSET_DOMAIN_COUNT = 46_158
 
 private val AdultRose = Color(0xFFE8174B)
-private val AdultPink = Color(0xFFFFE4EC)
-private val AdultBorder = Color(0xFFE7E7F0)
-private val AdultInk = Color(0xFF151827)
-private val AdultMuted = Color(0xFF687084)
-private val AdultSurface = Color(0xFFFFFCFE)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdultPackDialog(
-    domains: List<String>,
     keywords: List<String>,
-    sitesByDomain: Map<String, BlockedSiteEntity>,
     filtersByName: Map<String, BlockedKeywordEntity>,
-    state: PackState,
+    adultEnabled: Boolean,
+    hardUntilMs: Long,
     nowMs: Long,
     forceModeActive: Boolean,
-    aiCategoryEnabled: Boolean,
+    forceLocked: Boolean,
     accessibilityGuardActive: Boolean,
-    forceRemainingText: String,
+    busy: Boolean,
     onDismiss: () -> Unit,
+    onEnableBrowserGuard: () -> Unit,
     onHardBlock: () -> Unit,
     onTogglePack: (Boolean) -> Unit,
-    onToggleAiCategory: (Boolean) -> Unit,
-    onToggleDomain: (String) -> Unit,
     onAddDomain: (String) -> Unit
 ) {
-    var search by rememberSaveable { mutableStateOf("") }
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.red < 0.2f && isSystemInDarkTheme() || colors.background.red < 0.2f
+    val softRose = if (dark) Color(0xFF451627) else Color(0xFFFFE7EE)
+    val cardBg = if (dark) colors.surfaceVariant.copy(alpha = 0.65f) else colors.surface.copy(alpha = 0.92f)
+    val isHardLocked = hardUntilMs > nowMs
+    val isForceLocked = forceModeActive && forceLocked && adultEnabled
+    val isLocked = isHardLocked || isForceLocked
+
     var domainInput by rememberSaveable { mutableStateOf("") }
-    val filteredDomains = remember(domains, search) {
-        domains.filter { search.isBlank() || it.contains(search.trim(), ignoreCase = true) }
+    var addedNotice by remember { mutableStateOf<String?>(null) }
+
+    val cleanHost = domainInput.trim().lowercase()
+        .removePrefix("https://").removePrefix("http://")
+        .substringBefore('/').trimEnd('.')
+    val validHost = cleanHost.length <= 253 && '.' in cleanHost && cleanHost.split('.').all {
+        it.matches(Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"))
     }
-    val hasEnabledRules = !state.isOff
-    val offLabel = when {
-        !state.canTurnOff && forceModeActive -> "Hard Mode"
-        !state.canTurnOff -> "Locked"
-        state.lockedCount > 0 -> "Turn off unlocked"
-        else -> "Turn Off"
-    }
-    val status = when {
-        state.hardUntil > 0 -> "Hard"
-        state.enabledDomains == domains.size -> "Active"
-        state.enabledDomains > 0 -> "Partial"
-        aiCategoryEnabled -> "AI on"
+
+    val statusText = when {
+        isHardLocked -> "Hard Locked"
+        isForceLocked -> "Hard Mode"
+        adultEnabled -> "Active"
         else -> "Off"
+    }
+    val offLabel = when {
+        isLocked -> if (isForceLocked) "Hard Mode" else "Locked"
+        else -> "Turn Off"
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 440.dp)
-                .fillMaxHeight(0.9f)
-                .heightIn(min = 440.dp, max = 780.dp),
-            shape = RoundedCornerShape(30.dp),
-            color = AdultSurface,
+                .safeDrawingPadding()
+                .imePadding()
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
+                .heightIn(max = 660.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
             shadowElevation = 20.dp
         ) {
             Box {
-                AdultPackBackdrop(Modifier.fillMaxSize())
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                ) {
-                    AdultPackHeader(
-                        forceModeActive = forceModeActive,
-                        forceRemainingText = forceRemainingText,
-                        onDismiss = onDismiss
-                    )
+                AdultPackBackdrop(Modifier.matchParentSize(), softRose)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        AdultPackHeader(
+                            isLocked = isLocked,
+                            statusText = statusText,
+                            onDismiss = { if (!busy) onDismiss() }
+                        )
 
-                    Spacer(Modifier.height(16.dp))
-                    AdultPackStatus(state, domains.size, status, aiCategoryEnabled)
-                    Spacer(Modifier.height(10.dp))
+                    if (!accessibilityGuardActive) {
+                        PermissionWarningBanner(
+                            title = "Browser Guard is off",
+                            detail = "Enable Accessibility protection to block adult websites.",
+                            onEnable = onEnableBrowserGuard
+                        )
+                    }
+
+                    // Protection summary card (no giant domain list)
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(17.dp),
-                        color = if (aiCategoryEnabled) AdultPink.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, AdultBorder)
+                        shape = RoundedCornerShape(20.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, if (adultEnabled) AdultRose.copy(alpha = 0.28f) else colors.outlineVariant)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                LucideIcons.Shield,
-                                contentDescription = null,
-                                tint = AdultRose,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = softRose,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        LucideIcons.Shield,
+                                        contentDescription = null,
+                                        tint = AdultRose,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    "Block unlisted Adult pages with AI",
-                                    color = AdultInk,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = if (adultEnabled) "46,158+ Websites Blocked" else "46,158+ Websites Ready",
+                                    color = colors.onSurface,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    if (!accessibilityGuardActive) {
-                                        "Enable Browser Guard in Accessibility settings for this to work."
-                                    } else {
-                                        "On-device English page analysis; uncertain pages stay open."
-                                    },
-                                    color = AdultMuted,
-                                    fontSize = 10.sp,
-                                    lineHeight = 14.sp
+                                    text = "Verified adult domains & subdomains blocked instantly.",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp
                                 )
                             }
-                            Switch(
-                                checked = aiCategoryEnabled,
-                                onCheckedChange = onToggleAiCategory
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = if (adultEnabled) Color(0xFF119C5A).copy(alpha = 0.14f) else colors.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (adultEnabled) Color(0xFF119C5A) else colors.onSurfaceVariant)
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        color = if (adultEnabled) Color(0xFF119C5A) else colors.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    AdultDomainSearch(search, onSearchChange = { search = it })
-                    Spacer(Modifier.height(12.dp))
 
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp)
-                    ) {
-                        if (filteredDomains.isEmpty()) {
-                            item {
-                                Text(
-                                    "No domains match \"$search\"",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(18.dp),
-                                    color = AdultMuted,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        } else {
-                            items(filteredDomains, key = { it.lowercase() }) { domain ->
-                                AdultDomainRow(
-                                    domain = domain,
-                                    site = sitesByDomain[domain.lowercase()],
-                                    nowMs = nowMs,
-                                    forceModeActive = forceModeActive,
-                                    onClick = { onToggleDomain(domain) }
-                                )
-                            }
-                        }
-
-                        if (keywords.isNotEmpty()) {
-                            item {
-                                Column(
-                                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        "URL FILTERS",
-                                        color = AdultMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.sp
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(keywords, key = { it.lowercase() }) { keyword ->
-                                            val active = filtersByName[keyword.lowercase()]?.enabled == true
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = if (active) AdultPink else Color.White.copy(alpha = 0.78f),
-                                                border = BorderStroke(1.dp, AdultBorder)
-                                            ) {
-                                                Text(
-                                                    "$keyword · ${if (active) "On" else "Off"}",
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    fontSize = 11.sp,
-                                                    color = if (active) AdultRose else AdultMuted
-                                                )
-                                            }
-                                        }
+                    // URL keyword filters
+                    if (keywords.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "URL KEYWORD FILTERS",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.9.sp
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                keywords.forEach { keyword ->
+                                    val active = filtersByName[keyword.lowercase()]?.enabled == true
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (active) softRose else cardBg,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (active) AdultRose.copy(alpha = 0.3f) else colors.outlineVariant
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "$keyword · ${if (active) "On" else "Off"}",
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (active) AdultRose else colors.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
                         }
-
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp, bottom = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(13.dp),
-                                    color = Color.White.copy(alpha = 0.84f),
-                                    border = BorderStroke(1.dp, AdultBorder)
-                                ) {
-                                    BasicTextField(
-                                        value = domainInput,
-                                        onValueChange = { domainInput = it },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = AdultInk),
-                                        decorationBox = { innerTextField ->
-                                            Box(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-                                                if (domainInput.isEmpty()) {
-                                                    Text("Add a website", color = AdultMuted, fontSize = 12.sp)
-                                                }
-                                                innerTextField()
-                                            }
-                                        }
-                                    )
-                                }
-                                Button(
-                                    enabled = domainInput.trim().contains('.'),
-                                    onClick = {
-                                        onAddDomain(domainInput)
-                                        domainInput = ""
-                                    },
-                                    shape = RoundedCornerShape(13.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                                ) {
-                                    Text("Add")
-                                }
-                            }
-                        }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    AdultPackActions(
-                        hasEnabledRules = hasEnabledRules,
-                        state = state,
-                        offLabel = offLabel,
-                        onDismiss = onDismiss,
-                        onHardBlock = onHardBlock,
-                        onTogglePack = onTogglePack
-                    )
+                    // Add extra custom website
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "ADD EXTRA WEBSITE",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(13.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, colors.outlineVariant)
+                            ) {
+                                BasicTextField(
+                                    value = domainInput,
+                                    onValueChange = { domainInput = it; addedNotice = null },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    decorationBox = { innerTextField ->
+                                        Box(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                                            if (domainInput.isEmpty()) {
+                                                Text("example.com", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
+                                )
+                            }
+                            Button(
+                                enabled = validHost && !busy,
+                                onClick = {
+                                    onAddDomain(cleanHost)
+                                    addedNotice = "Added $cleanHost"
+                                    domainInput = ""
+                                },
+                                shape = RoundedCornerShape(13.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text("Add", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (addedNotice != null) {
+                            Text(
+                                text = addedNotice!!,
+                                fontSize = 12.sp,
+                                color = colors.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    }
+
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+                    // Sticky bottom actions
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text("Close", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onHardBlock,
+                            enabled = !isHardLocked && !busy,
+                            modifier = Modifier.weight(0.95f).heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, AdultRose.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Icon(LucideIcons.Lock, contentDescription = null, tint = AdultRose, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Hard", color = AdultRose, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = { onTogglePack(!adultEnabled) },
+                            enabled = (!adultEnabled || !isLocked) && !busy,
+                            modifier = Modifier.weight(1.25f).heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (adultEnabled) AdultRose else colors.primary,
+                                contentColor = if (adultEnabled) Color.White else colors.onPrimary,
+                                disabledContainerColor = AdultRose.copy(alpha = 0.48f),
+                                disabledContentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = if (adultEnabled) offLabel else "Block All",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -303,13 +347,14 @@ internal fun AdultPackDialog(
 
 @Composable
 private fun AdultPackHeader(
-    forceModeActive: Boolean,
-    forceRemainingText: String,
+    isLocked: Boolean,
+    statusText: String,
     onDismiss: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
-            modifier = Modifier.size(62.dp),
+            modifier = Modifier.size(54.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -330,307 +375,55 @@ private fun AdultPackHeader(
                     lineTo(size.width * 0.1f, size.height * 0.22f)
                     close()
                 }
-                drawPath(
-                    shield,
-                    Brush.verticalGradient(listOf(Color(0xFFFF526D), AdultRose))
-                )
+                drawPath(shield, Brush.verticalGradient(listOf(Color(0xFFFF526D), AdultRose)))
             }
             Icon(
-                LucideIcons.Lock,
+                imageVector = if (isLocked) LucideIcons.Lock else LucideIcons.Shield,
                 contentDescription = null,
-                modifier = Modifier.size(25.dp),
+                modifier = Modifier.size(22.dp),
                 tint = Color.White
             )
         }
-        Spacer(Modifier.width(14.dp))
-        Box(
-            Modifier
-                .width(1.dp)
-                .height(58.dp)
-                .background(AdultBorder)
-        )
-        Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                "Adult Content",
-                color = AdultInk,
+                text = "Adult Content",
+                color = colors.onSurface,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Independent · Social media and everyday browsing stay open",
-                color = AdultMuted,
+                text = if (isLocked) "Protected · $statusText" else "Social media and everyday sites stay open",
+                color = if (isLocked) AdultRose else colors.onSurfaceVariant,
                 fontSize = 12.sp,
-                lineHeight = 17.sp
+                lineHeight = 16.sp
             )
-            if (forceModeActive) {
-                Text(
-                    "Hard Mode · $forceRemainingText",
-                    color = AdultRose,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
         }
         IconButton(
             onClick = onDismiss,
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.78f))
+                .background(colors.surfaceVariant.copy(alpha = 0.7f))
         ) {
-            Icon(LucideIcons.X, contentDescription = "Close", tint = AdultMuted)
+            Icon(LucideIcons.X, contentDescription = "Close", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
-private fun AdultPackStatus(state: PackState, domainCount: Int, status: String, aiCategoryEnabled: Boolean) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(21.dp),
-        color = Color.White.copy(alpha = 0.76f),
-        border = BorderStroke(1.dp, AdultBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(13.dp),
-                color = AdultPink,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(LucideIcons.Shield, contentDescription = null, tint = AdultRose, modifier = Modifier.size(22.dp))
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Box(
-                Modifier
-                    .width(1.dp)
-                    .height(34.dp)
-                    .background(AdultBorder)
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Blocked Domains", color = AdultMuted, fontSize = 12.sp)
-                Text(
-                    "${state.enabledDomains} / $domainCount",
-                    color = AdultRose,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            val active = state.enabledDomains > 0 || aiCategoryEnabled
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (active) Color(0xFF119C5A) else AdultMuted.copy(alpha = 0.55f))
-                )
-                Text(
-                    status,
-                    color = if (active) Color(0xFF119C5A) else AdultMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdultDomainSearch(value: String, onSearchChange: (String) -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(17.dp),
-        color = Color(0xFFF2F1F7),
-        border = BorderStroke(1.dp, AdultBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(LucideIcons.Search, contentDescription = null, tint = AdultMuted, modifier = Modifier.size(21.dp))
-            Spacer(Modifier.width(12.dp))
-            BasicTextField(
-                value = value,
-                onValueChange = onSearchChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = AdultInk),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (value.isEmpty()) {
-                            Text("Search domains...", color = AdultMuted, fontSize = 14.sp)
-                        }
-                        innerTextField()
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AdultDomainRow(
-    domain: String,
-    site: BlockedSiteEntity?,
-    nowMs: Long,
-    forceModeActive: Boolean,
-    onClick: () -> Unit
-) {
-    val hardLocked = site != null && site.hardBlockUntilMs > nowMs
-    val isBlocked = site?.enabled == true || hardLocked
-    val lockedByForce = forceModeActive && site?.forceLocked == true && isBlocked
-    val locked = hardLocked || lockedByForce
-    val stateText = when {
-        hardLocked -> "Hard"
-        lockedByForce -> "Locked"
-        isBlocked -> "Blocked"
-        else -> "Off"
-    }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(enabled = !locked, onClick = onClick),
-        shape = RoundedCornerShape(17.dp),
-        color = Color.White.copy(alpha = 0.82f),
-        border = BorderStroke(1.dp, AdultBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(LucideIcons.Globe, contentDescription = null, tint = AdultRose, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Text(
-                domain,
-                modifier = Modifier.weight(1f),
-                color = AdultInk,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Surface(
-                shape = CircleShape,
-                color = if (isBlocked) AdultPink else Color(0xFFF0EFF5)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (locked) {
-                        Icon(LucideIcons.Lock, contentDescription = null, tint = AdultRose, modifier = Modifier.size(13.dp))
-                    }
-                    Text(
-                        stateText,
-                        color = if (isBlocked) AdultRose else AdultMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdultPackActions(
-    hasEnabledRules: Boolean,
-    state: PackState,
-    offLabel: String,
-    onDismiss: () -> Unit,
-    onHardBlock: () -> Unit,
-    onTogglePack: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Button(
-            onClick = onDismiss,
-            modifier = Modifier.weight(1f).height(52.dp),
-            shape = RoundedCornerShape(18.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFFECEBF2),
-                contentColor = AdultInk
-            ),
-            contentPadding = PaddingValues(horizontal = 5.dp)
-        ) {
-            Text("Close", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
-        }
-        OutlinedButton(
-            onClick = onHardBlock,
-            enabled = state.hardUntil == 0L,
-            modifier = Modifier.weight(0.92f).height(52.dp),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.5.dp, AdultRose.copy(alpha = 0.55f)),
-            contentPadding = PaddingValues(horizontal = 5.dp)
-        ) {
-            Icon(LucideIcons.Lock, contentDescription = null, tint = AdultRose, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(5.dp))
-            Text("Hard", color = AdultRose, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
-        }
-        Button(
-            onClick = { onTogglePack(!hasEnabledRules) },
-            enabled = !hasEnabledRules || state.canTurnOff,
-            modifier = Modifier.weight(1.2f).height(52.dp),
-            shape = RoundedCornerShape(18.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (hasEnabledRules) AdultRose else Color(0xFF087A67),
-                contentColor = Color.White,
-                disabledContainerColor = AdultRose.copy(alpha = 0.55f),
-                disabledContentColor = Color.White
-            ),
-            contentPadding = PaddingValues(horizontal = 5.dp)
-        ) {
-            Text(
-                if (hasEnabledRules) offLabel else "Block All",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun AdultPackBackdrop(modifier: Modifier = Modifier) {
+private fun AdultPackBackdrop(modifier: Modifier = Modifier, softRose: Color) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Color(0x40FFB9CE), Color(0x00FFB9CE)),
-                center = Offset(w * 0.91f, h * 0.04f),
-                radius = w * 0.52f
+                listOf(softRose.copy(alpha = 0.55f), Color.Transparent),
+                center = Offset(w * 0.9f, h * 0.05f),
+                radius = w * 0.55f
             ),
-            radius = w * 0.52f,
-            center = Offset(w * 0.91f, h * 0.04f)
+            radius = w * 0.55f,
+            center = Offset(w * 0.9f, h * 0.05f)
         )
-        fun wave(start: Float, peak: Float, tint: Color) {
-            val path = Path().apply {
-                moveTo(0f, h * start)
-                cubicTo(w * 0.24f, h * (start - 0.035f), w * 0.43f, h * (peak + 0.03f), w * 0.64f, h * peak)
-                cubicTo(w * 0.8f, h * (peak - 0.025f), w * 0.88f, h * (start - 0.08f), w, h * (start - 0.12f))
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(
-                path,
-                Brush.horizontalGradient(
-                    listOf(tint.copy(alpha = 0.02f), tint.copy(alpha = 0.32f))
-                )
-            )
-        }
-        wave(0.97f, 0.92f, Color(0xFFFF8DA9))
-        wave(0.99f, 0.95f, Color(0xFFFF5A82))
     }
 }

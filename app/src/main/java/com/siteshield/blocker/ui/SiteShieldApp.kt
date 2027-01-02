@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -68,7 +69,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private val IsDarkTheme: Boolean
-    @Composable get() = MaterialTheme.colorScheme.background.red < 0.2f
+    @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
 private val CanvasBg: Color
     @Composable get() = MaterialTheme.colorScheme.background
@@ -99,10 +100,14 @@ private val Teal300 = Color(0xFF5EEAD4)
 private val Teal50: Color
     @Composable get() = if (IsDarkTheme) Color(0xFF0F2D2E) else Color(0xFFF0FDFA)
 private val HardModalRose = Color(0xFFE8174B)
-private val HardModalPink = Color(0xFFFFE7EE)
-private val HardModalBorder = Color(0xFFE7E7F0)
-private val HardModalInk = Color(0xFF171927)
-private val HardModalMuted = Color(0xFF626B7D)
+private val HardModalPink: Color
+    @Composable get() = if (IsDarkTheme) Color(0xFF4A182B) else Color(0xFFFFE7EE)
+private val HardModalBorder: Color
+    @Composable get() = MaterialTheme.colorScheme.outlineVariant
+private val HardModalInk: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurface
+private val HardModalMuted: Color
+    @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 private val Red950 = Color(0xFF450A0A)
 private val RedSolid = Color(0xFFDC2626)
 private val RedHeading: Color
@@ -333,7 +338,8 @@ fun SiteShieldApp(
                             else viewModel.toggleKeyword(rule)
                         },
                         onDeleteKeyword = { rule -> onProtectedChange { viewModel.deleteKeyword(rule) } },
-                        applyCategory = viewModel::applyCategory
+                        applyCategory = viewModel::applyCategory,
+                        applyAdultPack = viewModel::setAdultPack
                     )
                     2 -> SchedulesTab(
                         schedules = viewModel.schedules.collectAsStateWithLifecycle().value,
@@ -473,14 +479,18 @@ private fun BlocklistTab(
     onAddKeyword: (String) -> Unit,
     onToggleKeyword: (BlockedKeywordEntity) -> Unit,
     onDeleteKeyword: (BlockedKeywordEntity) -> Unit,
-    applyCategory: (CategorySelection, Int?, (Boolean) -> Unit) -> Unit
+    applyCategory: (CategorySelection, Int?, (Boolean) -> Unit) -> Unit,
+    applyAdultPack: (List<String>, Boolean, Int?, (Boolean) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
-    var pageCategories by remember(context) { mutableStateOf(EnginePrefs.pageCategories(context)) }
+    var adultPackEnabled by remember(context, sites) { mutableStateOf(EnginePrefs.isAdultPackEnabled(context)) }
+    var adultHardUntilMs by remember(context, sites) { mutableLongStateOf(EnginePrefs.getAdultPackHardUntilMs(context)) }
+    var adultForceLocked by remember(context, sites) { mutableStateOf(EnginePrefs.isAdultPackForceLocked(context)) }
     val nowMs by expiryClock(timedLocks)
-    val lockedGroups = BUILT_IN_PACKS.filter {
+    val adultLocked = adultHardUntilMs > nowMs || (forceModeActive && adultForceLocked && adultPackEnabled)
+    val lockedGroups = (BUILT_IN_PACKS.filter {
         categoryLocked(it.category, sites, apps, keywords, nowMs, forceModeActive)
-    }.map { it.category }.toSet()
+    }.map { it.category } + if (adultLocked) listOf("Adult") else emptyList()).toSet()
     val colors = MaterialTheme.colorScheme
     var subTab by rememberSaveable { mutableIntStateOf(3) }
     var siteSearch by rememberSaveable { mutableStateOf("") }
@@ -504,12 +514,29 @@ private fun BlocklistTab(
         applyCategory(selection, minutes) { success ->
             busy = false
             if (success) {
-                pageCategories = EnginePrefs.pageCategories(context)
                 val label = BUILT_IN_PACKS.find { it.category == selection.category }?.name ?: selection.category
                 packId = null
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(
                         if (selection.empty) "$label turned off" else "Saved changes to $label"
+                    )
+                }
+            } else lockedNotice = "Changes not saved" to "Check active locks and try again."
+        }
+    }
+    fun submitAdultPack(keywordsList: List<String>, enable: Boolean, minutes: Int? = null) {
+        if (busy) return
+        busy = true
+        applyAdultPack(keywordsList, enable, minutes) { success ->
+            busy = false
+            if (success) {
+                adultPackEnabled = EnginePrefs.isAdultPackEnabled(context)
+                adultHardUntilMs = EnginePrefs.getAdultPackHardUntilMs(context)
+                adultForceLocked = EnginePrefs.isAdultPackForceLocked(context)
+                packId = null
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (enable) "Adult protection enabled (46,158+ websites)" else "Adult protection turned off"
                     )
                 }
             } else lockedNotice = "Changes not saved" to "Check active locks and try again."
@@ -596,7 +623,7 @@ private fun BlocklistTab(
                     item("perm_browser") {
                         PermissionWarningBanner(
                             title = "Browser Guard is off",
-                            detail = "Enable Accessibility protection to block websites and AI pages.",
+                            detail = "Enable Accessibility protection to block websites and keywords.",
                             onEnable = onOpenAccessibilitySettings,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
@@ -628,25 +655,18 @@ private fun BlocklistTab(
                             Column {
                                 BUILT_IN_PACKS.filter { it.group == group }.forEachIndexed { i, pack ->
                                     if (i > 0) HorizontalDivider(Modifier.padding(start = 56.dp))
-                                    val state = selectedRules(pack.category, sites, apps, keywords, pageCategories)
-                                    val reservedCount = sites.count {
-                                        it.enabled && it.packOwner != pack.category && it.domain in pack.domains
-                                    }
-                                    val totalDomains = ((pack.domains + sites.filter { it.category == pack.category }.map { it.domain })
-                                        .distinct().size - reservedCount).coerceAtLeast(0)
-                                    CategoryPackRow(pack, state, totalDomains, pack.category in lockedGroups) { packId = pack.id }
+                                    val state = selectedRules(pack.category, sites, apps, keywords)
+                                    val allDomains = (pack.domains + sites.filter { it.category == pack.category }.map { it.domain }).toSet()
+                                    val reservedSites = sites.filter { it.enabled && it.packOwner != pack.category }.map { it.domain }.toSet()
+                                    val totalDomains = (allDomains - reservedSites).size
+                                    val adultOn = pack.id == "adult" && (adultPackEnabled || adultHardUntilMs > nowMs)
+                                    val effectiveState = if (adultOn) {
+                                        state.copy(domains = state.domains + "__adult_asset__")
+                                    } else state
+                                    CategoryPackRow(pack, effectiveState, totalDomains, pack.category in lockedGroups, adultOn) { packId = pack.id }
                                 }
                             }
                         }
-                    }
-                }
-                item {
-                    Spacer(Modifier.height(16.dp))
-                    Surface(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
-                        PageDetectionSettings(pageCategories, { updated ->
-                            EnginePrefs.setPageCategories(context, updated)
-                            pageCategories = updated
-                        }, protectPageChange, lockedGroups)
                     }
                 }
             }
@@ -959,35 +979,65 @@ private fun BlocklistTab(
         })
 
     infoPack?.let { pack ->
-        val original = selectedRules(pack.category, sites, apps, keywords, pageCategories)
-        CategoryEditor(
-            pack = pack,
-            original = original,
-            installed = installedApps.collectAsStateWithLifecycle().value,
-            sites = sites,
-            apps = apps,
-            filters = keywords,
-            locked = pack.category in lockedGroups,
-            browserReady = accessibilityGuardActive,
-            overlayGranted = overlayGranted,
-            usageReady = accessibilityGuardActive || (usageGuardRunning && usageAccessGranted),
-            busy = busy,
-            back = { packId = null },
-            onEnableBrowserGuard = onOpenAccessibilitySettings,
-            onEnableOverlay = onOpenOverlaySettings,
-            onEnableUsageAccess = onOpenUsageAccessSettings,
-            save = { selection ->
-                if (selection.reduces(original)) protectPageChange { submit(selection) }
-                else submit(selection)
-            },
-            hard = { selection ->
-                hardBlockTarget = HardBlockTargetUi(
-                    false, pack.name,
-                    selection.statusBadge(pack.domains.size),
-                    pack = pack, selection = selection
-                )
-            }
-        )
+        if (pack.id == "adult") {
+            val filtersByName = remember(keywords) { keywords.associateBy { it.keyword.lowercase() } }
+            AdultPackDialog(
+                keywords = pack.keywords,
+                filtersByName = filtersByName,
+                adultEnabled = adultPackEnabled || adultHardUntilMs > nowMs,
+                hardUntilMs = adultHardUntilMs,
+                nowMs = nowMs,
+                forceModeActive = forceModeActive,
+                forceLocked = adultForceLocked,
+                accessibilityGuardActive = accessibilityGuardActive,
+                busy = busy,
+                onDismiss = { packId = null },
+                onEnableBrowserGuard = onOpenAccessibilitySettings,
+                onHardBlock = {
+                    hardBlockTarget = HardBlockTargetUi(
+                        isApp = false,
+                        label = pack.name,
+                        sublabel = "46,158+ adult websites & keywords",
+                        pack = pack
+                    )
+                },
+                onTogglePack = { enable ->
+                    if (!enable) protectPageChange { submitAdultPack(pack.keywords, false) }
+                    else submitAdultPack(pack.keywords, true)
+                },
+                onAddDomain = { host -> onAddDomain(host, "Adult") }
+            )
+        } else {
+            val original = selectedRules(pack.category, sites, apps, keywords)
+            CategoryEditor(
+                pack = pack,
+                original = original,
+                installed = installedApps.collectAsStateWithLifecycle().value,
+                sites = sites,
+                apps = apps,
+                filters = keywords,
+                locked = pack.category in lockedGroups,
+                browserReady = accessibilityGuardActive,
+                overlayGranted = overlayGranted,
+                usageReady = accessibilityGuardActive || (usageGuardRunning && usageAccessGranted),
+                busy = busy,
+                back = { packId = null },
+                onEnableBrowserGuard = onOpenAccessibilitySettings,
+                onEnableOverlay = onOpenOverlaySettings,
+                onEnableUsageAccess = onOpenUsageAccessSettings,
+                save = { selection ->
+                    if (selection.reduces(original)) protectPageChange { submit(selection) }
+                    else submit(selection)
+                },
+                hard = { selection ->
+                    hardBlockTarget = HardBlockTargetUi(
+                        false, pack.name,
+                        selection.statusBadge(pack.domains.size),
+                        pack = pack, selection = selection
+                    )
+                }
+            )
+        }
     }
 
     editingRule?.let { (isApp, entityId) ->
@@ -1040,7 +1090,11 @@ private fun BlocklistTab(
                     target.label,
                     durationMins,
                     {
-                        target.selection?.let { submit(it, durationMins) }
+                        if (target.pack?.id == "adult") {
+                            submitAdultPack(target.pack.keywords, true, durationMins)
+                        } else {
+                            target.selection?.let { submit(it, durationMins) }
+                        }
                         target.site?.let { onActivateSiteHardBlock(it, durationMins) }
                         target.app?.let { onActivateAppHardBlock(it, durationMins) }
                     },
@@ -1560,6 +1614,7 @@ private fun CategoryPackRow(
     state: CategorySelection,
     totalDomains: Int,
     locked: Boolean,
+    adultFullProtection: Boolean = false,
     open: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1581,39 +1636,80 @@ private fun CategoryPackRow(
         "shopping" -> Color(0xFFEA7338)
         else -> Color(0xFF3685D8)
     }
-    val badgeText = if (locked) "Locked" else state.statusBadge(totalDomains)
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 60.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier.size(36.dp).background(accent.copy(alpha = .14f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center
-        ) { Icon(icon, null, Modifier.size(22.dp), tint = accent) }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = pack.name,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = badgeText,
+    val badgeText = when {
+        locked -> "Locked"
+        pack.id == "adult" && adultFullProtection -> "46,158+ websites"
+        pack.id == "adult" && !state.empty -> state.statusBadge(totalDomains)
+        else -> state.statusBadge(totalDomains)
+    }
+    val badgeBg = when {
+        locked -> colors.errorContainer.copy(alpha = .75f)
+        state.empty -> Color.Transparent
+        else -> colors.primary.copy(alpha = .1f)
+    }
+    val badgeFg = when {
+        locked -> colors.onErrorContainer
+        state.empty -> colors.onSurfaceVariant
+        else -> colors.primary
+    }
+    val badgePill: @Composable () -> Unit = {
+        Row(
             modifier = Modifier
                 .widthIn(max = 175.dp)
-                .background(if (state.empty && !locked) Color.Transparent else colors.primary.copy(alpha = .1f), CircleShape)
+                .background(badgeBg, CircleShape)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (state.empty && !locked) colors.onSurfaceVariant else colors.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.width(4.dp))
-        Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.primary)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (locked) {
+                Icon(LucideIcons.Lock, null, Modifier.size(12.dp), tint = badgeFg)
+            }
+            Text(
+                text = badgeText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = badgeFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 60.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        val compact = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f || maxWidth < 340.dp
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(36.dp).background(accent.copy(alpha = .14f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) { Icon(icon, null, Modifier.size(22.dp), tint = accent) }
+            Spacer(Modifier.width(10.dp))
+            if (compact) {
+                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = pack.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    badgePill()
+                }
+            } else {
+                Text(
+                    text = pack.name,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                badgePill()
+                Spacer(Modifier.width(4.dp))
+            }
+            Icon(LucideIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.primary)
+        }
     }
 }
 

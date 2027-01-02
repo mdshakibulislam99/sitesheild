@@ -25,6 +25,9 @@ interface BlockedSiteDao {
     @Query("SELECT * FROM blocked_sites WHERE domain IN (:domains)")
     suspend fun configuredCandidates(domains: List<String>): List<BlockedSiteEntity>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM blocked_sites WHERE enabled = 1 AND packOwner = :owner LIMIT 1)")
+    suspend fun hasEnabledPackSite(owner: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSite(site: BlockedSiteEntity): Long
 
@@ -42,6 +45,9 @@ interface BlockedSiteDao {
 
     @Delete
     suspend fun deleteSite(site: BlockedSiteEntity)
+
+    @Delete
+    suspend fun deleteSites(sites: List<BlockedSiteEntity>)
 
     @Query("UPDATE blocked_sites SET blockedHits = blockedHits + 1 WHERE domain = :domain")
     suspend fun incrementHitCount(domain: String)

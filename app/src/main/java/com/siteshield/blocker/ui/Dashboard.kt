@@ -160,8 +160,13 @@ internal fun ShieldDashboardTab(
                     }
                 }
                 SectionDivider()
-                val siteCount = sites.count { it.enabled }
-                val siteLabel = if (siteCount == 1) "1 site" else "$siteCount sites"
+                val context = LocalContext.current
+                val adultActive = EnginePrefs.isAdultPackEnabled(context) ||
+                    EnginePrefs.getAdultPackHardUntilMs(context) > System.currentTimeMillis() ||
+                    sites.any { it.enabled && it.packOwner == "Adult" }
+                val siteCount = sites.count { it.enabled } + if (adultActive) ADULT_ASSET_DOMAIN_COUNT else 0
+                val formattedSites = java.text.NumberFormat.getIntegerInstance().format(siteCount)
+                val siteLabel = if (siteCount == 1) "1 site" else "$formattedSites sites"
                 val filterLabel = if (activeKeywordsCount == 1) "1 filter" else "$activeKeywordsCount filters"
                 GuardRow(LucideIcons.Globe, "Browser blocker", "$siteLabel · $filterLabel",
                     Modifier.clickable(onClick = onOpenAccessibilitySettings)) {

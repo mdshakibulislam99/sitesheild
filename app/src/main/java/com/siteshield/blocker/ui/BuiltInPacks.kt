@@ -19,13 +19,7 @@ internal val BUILT_IN_PACKS = listOf(
         group = "protection",
         description = "Porn, adult video portals, live cams & explicit keywords.",
         scopeNote = "Independent · Social media and everyday browsing stay open",
-        domains = listOf(
-            "pornhub.com", "xvideos.com", "xnxx.com", "xhamster.com", "redtube.com",
-            "youporn.com", "onlyfans.com", "chaturbate.com", "spankbang.com", "stripchat.com",
-            "brazzers.com", "tube8.com", "eporner.com", "xtube.com", "livejasmin.com",
-            "cam4.com", "bongacams.com", "myfreecams.com", "tnaflix.com", "drtuber.com",
-            "beeg.com", "txxx.com", "hclips.com", "vporn.com"
-        ),
+        domains = emptyList(),
         keywords = listOf("porn", "xxx", "nsfw", "hentai", "xvideo", "redtube", "chaturbate", "camgirl")
     ),
     BuiltInCategoryPack(

@@ -70,7 +70,14 @@ class BlockedOverlayActivity : ComponentActivity() {
             intent.getBooleanExtra(EXTRA_IS_FORCE_TAMPER, false)
         val requestId = intent.getLongExtra(EXTRA_PRESENTATION_ID, BlockedScreenRequest.NO_ID)
         BlockedScreenRequest.dismiss(requestId)
-        BlockScreenDismissal.returningToSource(sourcePackage, packageName)
+        val blockedHost = intent.getStringExtra(EXTRA_BLOCKED_HOST)
+        val blockKind = intent.getStringExtra(EXTRA_BLOCK_KIND)
+        val isWebsiteBlock = blockKind == BlockedItemKind.WEBSITE.wireValue || blockKind == BlockedItemKind.KEYWORD.wireValue
+        BlockScreenDismissal.returningToSource(
+            sourcePackage,
+            packageName,
+            host = blockedHost.takeIf { isWebsiteBlock }
+        )
         if (!returnToHome) {
             returnToPreviousScreenOnStop = true
             finish()

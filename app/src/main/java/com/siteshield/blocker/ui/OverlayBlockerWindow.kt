@@ -76,7 +76,12 @@ internal object OverlayBlockerWindow {
             fun returnToSource() {
                 val shouldReturnHome = returnToHome || isForceTamper
                 BlockedScreenRequest.dismiss(presentationId)
-                BlockScreenDismissal.returningToSource(sourcePackage, appCtx.packageName)
+                val isWebsiteBlock = blockKind == BlockedItemKind.WEBSITE.wireValue || blockKind == BlockedItemKind.KEYWORD.wireValue
+                BlockScreenDismissal.returningToSource(
+                    sourcePackage,
+                    appCtx.packageName,
+                    host = blockedHost.takeIf { isWebsiteBlock }
+                )
                 if (shouldReturnHome) {
                     val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                         addCategory(Intent.CATEGORY_HOME)

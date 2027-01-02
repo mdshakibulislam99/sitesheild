@@ -12,9 +12,8 @@ class CategoryRulesTest {
     private val word = BlockedKeywordEntity(keyword = "custom")
 
     @Test fun independentRulesStayIndependent() {
-        val state = selectedRules(group, listOf(domain), listOf(manual), listOf(word), emptySet())
+        val state = selectedRules(group, listOf(domain), listOf(manual), listOf(word))
         assertEquals("Websites", state.status)
-        assertFalse(state.ai)
         assertTrue(state.apps.isEmpty())
         assertTrue(state.keywords.isEmpty())
     }
@@ -29,14 +28,12 @@ class CategoryRulesTest {
         assertEquals("new", change(setOf("mine", "other", "custom", "new")).single().keyword)
     }
 
-    @Test fun scopeChangeAndAiRemovalNeedVerification() {
-        val both = CategorySelection(group, setOf(domain.domain), mapOf("pkg" to "Name"), ai = true)
+    @Test fun scopeChangeNeedsVerification() {
+        val both = CategorySelection(group, setOf(domain.domain), mapOf("pkg" to "Name"))
         assertEquals("Both", both.status)
-        assertTrue(both.copy(ai = false).reduces(both))
         assertTrue(both.copy(apps = emptyMap()).reduces(both))
         assertTrue(both.copy(domains = emptySet()).reduces(both))
         assertFalse(both.reduces(CategorySelection(group)))
-        assertEquals("AI only", CategorySelection(group, ai = true).status)
         assertEquals("Keywords", CategorySelection(group, keywords = setOf("filter")).status)
     }
 
@@ -48,7 +45,7 @@ class CategoryRulesTest {
         val appOnly = CategorySelection(group, apps = mapOf("pkg" to "App"))
         assertTrue(appOnly.matchesScope(false, true))
         assertFalse(appOnly.matchesScope(true, true))
-        assertTrue(appOnly.copy(ai = true).matchesScope(true, true))
+        assertTrue(appOnly.copy(keywords = setOf("k")).matchesScope(true, true))
         assertTrue(appOnly.summary.contains("1 app ·"))
     }
 
@@ -74,13 +71,12 @@ class CategoryRulesTest {
         val partialDomains = allDomains.take(12).toSet()
         assertEquals("Off", CategorySelection(group).statusBadge(16))
         assertEquals("12/16 websites", CategorySelection(group, domains = partialDomains).statusBadge(16))
-        assertEquals("12/16 websites + AI", CategorySelection(group, domains = partialDomains, ai = true).statusBadge(16))
         assertEquals("12/16 sites · 2 apps", CategorySelection(
             group, domains = partialDomains, apps = mapOf("a" to "A", "b" to "B")
         ).statusBadge(16))
         assertEquals("Websites", CategorySelection(group, domains = allDomains).statusBadge(16))
-        assertEquals("Both + AI", CategorySelection(
-            group, domains = allDomains, apps = mapOf("a" to "A"), ai = true
+        assertEquals("Both", CategorySelection(
+            group, domains = allDomains, apps = mapOf("a" to "A")
         ).statusBadge(16))
     }
 }

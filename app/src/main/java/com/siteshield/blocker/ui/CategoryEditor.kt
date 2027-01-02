@@ -62,7 +62,7 @@ internal fun categoryLocked(
 }
 
 private enum class CategoryInfoTopic {
-    Overview, Keywords, SmartProtection
+    Overview, Keywords
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -111,8 +111,7 @@ internal fun CategoryEditor(
     val selection = draft.copy(
         domains = if (web) draft.domains else emptySet(),
         keywords = if (web) draft.keywords else emptySet(),
-        apps = if (mobile) draft.apps else emptyMap(),
-        ai = web && draft.ai
+        apps = if (mobile) draft.apps else emptyMap()
     )
     val complete = selection.matchesScope(web, mobile)
     val hasUnsavedChanges = selection != original
@@ -176,7 +175,7 @@ internal fun CategoryEditor(
                 AnimatedVisibility(visible = (web || !mobile) && !browserReady) {
                     PermissionWarningBanner(
                         title = "Browser Guard is off",
-                        detail = "Enable Accessibility protection to block websites and AI pages.",
+                        detail = "Enable Accessibility protection to block websites and keywords.",
                         onEnable = onEnableBrowserGuard
                     )
                 }
@@ -242,6 +241,8 @@ internal fun CategoryEditor(
                         text = when {
                             locked -> "Locked until protection ends"
                             selection.empty -> "Off · Select rules below"
+                            pack.id == "adult" && selection.domains.isNotEmpty() ->
+                                "${selection.statusBadge(available.size)} · +30,595 verified adult sites"
                             else -> selection.statusBadge(available.size)
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -310,58 +311,9 @@ internal fun CategoryEditor(
                     }
                 }
 
-                // 3. Smart protection
-                if (web || !mobile) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionLabel("3. Smart protection")
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.outlineVariant)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Optional offline AI",
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurface,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        IconButton(
-                                            onClick = { infoTopic = CategoryInfoTopic.SmartProtection },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                LucideIcons.Info,
-                                                contentDescription = "About offline AI",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = colors.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "Blocks unlisted ${pack.category.lowercase()} pages on-device.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = draft.ai,
-                                    onCheckedChange = { web = true; draft = draft.copy(ai = it) },
-                                    enabled = enabled
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4. Actions
+                // 3. Actions
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionLabel("4. Actions")
+                    SectionLabel("3. Actions")
                     if (mobile && selection.apps.isEmpty()) {
                         Text(
                             "Choose at least one app or switch to Websites.",
@@ -371,7 +323,7 @@ internal fun CategoryEditor(
                     }
                     if (web && !selection.web) {
                         Text(
-                            "Choose websites, keywords or AI, or switch to Apps.",
+                            "Choose websites or keywords, or switch to Apps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.error
                         )
@@ -428,7 +380,7 @@ internal fun CategoryEditor(
                                         Text("Saving…", fontWeight = FontWeight.SemiBold)
                                     } else {
                                         Text(
-                                            if (hasUnsavedChanges) "Save changes" else "Saved",
+                                            if (hasUnsavedChanges) "Save changes" else "No changes",
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -484,8 +436,6 @@ internal fun CategoryEditor(
                     append("\n\nCustom keywords in Keywords tab also stay active: $preview$more")
                 }
             }
-            CategoryInfoTopic.SmartProtection -> "Optional offline AI" to
-                "Checks visible English titles, labels, and buttons on this device using an offline model. Page text stays in memory and never leaves your phone. Uncertain pages stay open."
         }
         AlertDialog(
             onDismissRequest = { infoTopic = null },
@@ -809,6 +759,16 @@ private fun ChoiceList(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
+                    } else if (filteredOptions.size > 30) {
+                        val entries = remember(filteredOptions) { filteredOptions.entries.toList() }
+                        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                            items(entries.size, key = { entries[it].key }) { idx ->
+                                val (key, name) = entries[idx]
+                                Choice(name, if (apps) key else null, key in selected, key in reserved, enabled) {
+                                    update(if (key in selected) selected - key else selected + key)
+                                }
+                            }
+                        }
                     } else {
                         filteredOptions.forEach { (key, name) ->
                             key(key) {

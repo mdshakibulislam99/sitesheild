@@ -47,7 +47,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun refreshUsageDay() {
-        viewModelScope.launch(Dispatchers.IO) { repository.ensureUsageDay(getApplication()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.ensureUsageDay(getApplication())
+            repository.syncLegacyAdultPackIfNeeded(getApplication())
+        }
     }
 
     fun resetDailyUsageNow() {
@@ -199,6 +202,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 repository.applyCategory(getApplication(), selection, minutes)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                done(false)
+                return@launch
+            }
+            done(true)
+        }
+    }
+
+    internal fun setAdultPack(keywords: List<String>, enable: Boolean, hardMinutes: Int?, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                repository.setAdultPack(getApplication(), keywords, enable, hardMinutes)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
